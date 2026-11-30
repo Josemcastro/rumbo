@@ -14,6 +14,7 @@ import {
   validCategory, validPriority, sizeSpec, showSizeField, showColorField, profileSizeSuggestions,
   normalizeGiftUrl, urlDomain, normalizeProfile, normalizedGiftValue, giftChanges, profileChanges, hasChanges, partnerOf,
 } from '../gifts-utils.js';
+import { mergeAfterConflict } from '../planner-utils.js';
 
 const URL_HINT = 'Pega el enlace de la tienda: desde la lista se podrá ir directo al artículo.';
 const INVALID = Symbol('invalid');
@@ -290,12 +291,22 @@ export function openGiftEdit(app, giftId) {
       return true;
     },
     onConflict(err) {
+      // Se recargan los campos en conflicto y los que no se han tocado (con lo que cambió en
+      // el otro dispositivo); lo cambiado aquí sin conflicto se conserva con su base anterior,
+      // para que el servidor lo vuelva a comprobar. Así, volver a guardar no deshace en
+      // silencio lo que cambió la otra persona.
       const fresh = app.gift(giftId) || (err && err.current);
       if (!fresh) return;
-      for (const key of conflictFieldNames(err)) {
-        if (GIFT_EDIT_KEYS.includes(key)) f.set(key, fresh[key]);
-      }
-      base = editableValues(fresh);
+      const freshRaw = editableValues(fresh);
+      const normalized = (values) => Object.fromEntries(GIFT_EDIT_KEYS.map((key) => [key, normalizedGiftValue(key, values[key])]));
+      const merged = mergeAfterConflict({
+        keys: GIFT_EDIT_KEYS,
+        current: Object.fromEntries(GIFT_EDIT_KEYS.map((key) => [key, f.current(key)])),
+        base: normalized(base), raw: base, fresh: normalized(freshRaw), freshRaw,
+        conflicts: conflictFieldNames(err),
+      });
+      for (const key of merged.reload) f.set(key, freshRaw[key]);
+      base = merged.raw;
       f.sync();
     },
   });
@@ -493,12 +504,28 @@ export function openProfileEdit(app, person) {
       return true;
     },
     onConflict(err) {
+      // Como al editar un regalo: se recargan los campos en conflicto y los no tocados; lo
+      // cambiado aquí sin conflicto conserva su base anterior, para que el servidor lo
+      // vuelva a comprobar al guardar.
       const fresh = profileOf(err && err.current);
-      for (const name of conflictFieldNames(err)) {
-        const input = inputFor(name);
-        if (input) input.value = String(baseValue(fresh, name) ?? '');
+      const valuesOf = (profile, trim) => Object.fromEntries(allNames.map((name) => {
+        const value = String(baseValue(profile, name) ?? '');
+        return [name, trim ? value.trim() : value];
+      }));
+      const merged = mergeAfterConflict({
+        keys: allNames,
+        current: Object.fromEntries(allNames.map((name) => [name, inputFor(name).value.trim()])),
+        base: valuesOf(base, true), raw: valuesOf(base, false),
+        fresh: valuesOf(fresh, true), freshRaw: valuesOf(fresh, false),
+        conflicts: conflictFieldNames(err),
+      });
+      for (const name of merged.reload) inputFor(name).value = merged.raw[name];
+      const next = { ...base, sizes: { ...base.sizes } };
+      for (const name of allNames) {
+        if (name.startsWith('sizes.')) next.sizes[name.slice(6)] = merged.raw[name];
+        else next[name] = merged.raw[name];
       }
-      base = fresh;
+      base = next;
     },
   });
 }

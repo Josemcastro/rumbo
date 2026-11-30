@@ -8,6 +8,7 @@ import {
 import { newOpId } from '../api.js';
 import { formatCents, parseAmount, centsToInput, isValidISODate, plural } from '../format.js';
 import { PRIORITY_LABELS, flag } from '../labels.js';
+import { mergeAfterConflict } from '../planner-utils.js';
 import { createTab, tabNameError, TAB_NAME_MAX } from './tabs.js';
 import { TASK_TITLE_MAX } from './tasks.js';
 
@@ -341,12 +342,44 @@ export function openGoalEdit(app, goalId) {
   const notes = textArea({ maxlength: GOAL_NOTES_MAX, rows: 4, value: base.notes });
   const tabSelect = selectInput(tabOptions(app), String(base.tab_id));
 
+  /** Lo que muestra ahora el formulario, con el formato de goalSnapshot (sin validar). */
+  function shown() {
+    return {
+      name: name.value.trim(),
+      description: description.value.trim(),
+      // Con desglose, la meta es la suma de las partidas: aquí no se edita ni se envía.
+      target_cents: hasItems() ? base.target_cents : parseAmount(target.value),
+      beneficiary: beneficiary.getValue() || 'both',
+      priority: priority.value,
+      desired_date: desired.value || null,
+      notes: notes.value.trim(),
+      tab_id: Number(tabSelect.value),
+    };
+  }
+
+  /**
+   * Con desglose, la meta es la suma de las partidas y aquí no se puede tocar: el campo la
+   * muestra y su base sigue a la del estado. Si el desglose desaparece (desde otro dispositivo),
+   * el campo vuelve a la meta del estado, que pasa a ser su base. Así, una meta que no se ha
+   * tocado aquí nunca se envía como cambio ni deshace la que puso la otra persona.
+   */
   function syncTarget() {
+    const g = app.goal(goalId) || goal;
+    const followState = () => {
+      base.target_cents = g.target_cents ?? null;
+      raw.target_cents = g.target_cents === undefined ? null : g.target_cents;
+    };
     if (hasItems()) {
       target.readOnly = true;
-      target.value = centsToInput((app.goal(goalId) || goal).computed.target_cents);
+      target.value = centsToInput(g.computed.target_cents);
       targetField.setHint('Es la suma del desglose. Cámbiala con «Editar desglose».');
+      followState();
     } else {
+      if (target.readOnly) {
+        // Se acaba de quitar el desglose: la meta vuelve a ser la manual del estado.
+        target.value = centsToInput(g.target_cents);
+        followState();
+      }
       target.readOnly = false;
       targetField.setHint('');
     }
@@ -373,30 +406,21 @@ export function openGoalEdit(app, goalId) {
     },
     async onSubmit(ctx) {
       let ok = true;
-      const values = {
-        name: name.value.trim(),
-        description: description.value.trim(),
-        beneficiary: beneficiary.getValue() || 'both',
-        priority: priority.value,
-        desired_date: desired.value || null,
-        notes: notes.value.trim(),
-        tab_id: Number(tabSelect.value),
-      };
+      const values = shown();
       if (!values.name) { ctx.fieldError('name', 'Escribe un nombre para el objetivo.'); ok = false; }
       else if (values.name.length > GOAL_NAME_MAX) { ctx.fieldError('name', `Usa como máximo ${GOAL_NAME_MAX} caracteres.`); ok = false; }
       if (values.description.length > GOAL_DESC_MAX) { ctx.fieldError('description', `Usa como máximo ${GOAL_DESC_MAX} caracteres.`); ok = false; }
       if (values.notes.length > GOAL_NOTES_MAX) { ctx.fieldError('notes', `Usa como máximo ${GOAL_NOTES_MAX} caracteres.`); ok = false; }
       if (values.desired_date && !isValidISODate(values.desired_date)) { ctx.fieldError('desired_date', 'Elige una fecha válida.'); ok = false; }
-      if (!hasItems()) {
-        const cents = parseAmount(target.value);
-        if (cents === null) { ctx.fieldError('target_cents', 'Escribe una meta mayor que cero.'); ok = false; }
-        values.target_cents = cents;
+      if (!hasItems() && values.target_cents === null) {
+        ctx.fieldError('target_cents', 'Escribe una meta mayor que cero.');
+        ok = false;
       }
       if (!ok) return false;
 
       const changes = {};
       const sentBase = {};
-      for (const k of Object.keys(values)) {
+      for (const k of EDIT_FIELDS) {
         if (values[k] !== base[k]) { changes[k] = values[k]; sentBase[k] = raw[k]; }
       }
       if (!Object.keys(changes).length) return true;
@@ -404,10 +428,18 @@ export function openGoalEdit(app, goalId) {
       return true;
     },
     onConflict(err) {
-      const fresh = app.goal(goalId) || err.current;
+      // Se recargan los campos en conflicto y los que no se han tocado (con lo que cambió en
+      // el otro dispositivo); lo cambiado aquí sin conflicto se conserva con su base anterior,
+      // para que el servidor lo vuelva a comprobar. Así, volver a guardar no deshace en
+      // silencio lo que cambió la otra persona.
+      const fresh = app.goal(goalId) || (err && err.current);
       if (!fresh) return;
       const snap = goalSnapshot(fresh);
-      for (const k of conflictFieldNames(err)) {
+      const merged = mergeAfterConflict({
+        keys: EDIT_FIELDS, current: shown(), base, raw, fresh: snap, freshRaw: rawValues(fresh),
+        conflicts: conflictFieldNames(err),
+      });
+      for (const k of merged.reload) {
         if (k === 'name') name.value = snap.name;
         if (k === 'description') description.value = snap.description;
         if (k === 'target_cents' && !hasItems()) target.value = centsToInput(snap.target_cents);
@@ -417,8 +449,8 @@ export function openGoalEdit(app, goalId) {
         if (k === 'notes') notes.value = snap.notes;
         if (k === 'tab_id') tabSelect.value = String(snap.tab_id);
       }
-      base = snap;
-      raw = rawValues(fresh);
+      base = merged.base;
+      raw = merged.raw;
     },
   });
 }

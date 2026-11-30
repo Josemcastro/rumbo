@@ -5,6 +5,7 @@ import {
 } from '../ui.js';
 import { newOpId } from '../api.js';
 import { isValidISODate } from '../format.js';
+import { mergeAfterConflict } from '../planner-utils.js';
 
 export const TASK_TITLE_MAX = 120;
 export const TASK_NOTE_MAX = 500;
@@ -104,14 +105,25 @@ export function openTaskEdit(app, taskId) {
   const { task } = findTask(app, taskId);
   if (!task) return;
   const names = app.names();
+  const KEYS = ['title', 'assignee', 'due_date', 'note'];
+  // `base`: valores con los que se abrió, como los compara el formulario; `raw`: los mismos,
+  // exactos del estado, que se envían como base del compare-and-set.
   const snapshot = (t) => ({ title: t.title || '', assignee: t.assignee || null, due_date: t.due_date || null, note: t.note || '' });
+  const rawValues = (t) => ({ title: t.title, assignee: t.assignee ?? null, due_date: t.due_date ?? null, note: t.note ?? '' });
   let base = snapshot(task);
-  const rawBase = { title: task.title, assignee: task.assignee ?? null, due_date: task.due_date ?? null, note: task.note ?? '' };
+  let raw = rawValues(task);
 
   const title = textInput({ maxlength: TASK_TITLE_MAX, value: base.title });
   const assignee = selectInput(assigneeOptions(names), base.assignee || '');
   const due = dateInput({ value: base.due_date || '' });
   const note = textArea({ maxlength: TASK_NOTE_MAX, value: base.note });
+  /** Lo que muestra ahora el formulario, con el mismo formato que `snapshot`. */
+  const shown = () => ({
+    title: title.value.trim(),
+    assignee: assignee.value || null,
+    due_date: due.value || null,
+    note: note.value.trim(),
+  });
 
   formSheet(app, {
     title: 'Editar tarea',
@@ -124,12 +136,7 @@ export function openTaskEdit(app, taskId) {
         field({ label: 'Nota', control: note, name: 'note', optional: true, hint: `Hasta ${TASK_NOTE_MAX} caracteres.` }));
     },
     async onSubmit(ctx) {
-      const values = {
-        title: title.value.trim(),
-        assignee: assignee.value || null,
-        due_date: due.value || null,
-        note: note.value.trim(),
-      };
+      const values = shown();
       let bad = false;
       if (!values.title) { ctx.fieldError('title', 'Escribe la tarea.'); bad = true; }
       else if (values.title.length > TASK_TITLE_MAX) { ctx.fieldError('title', `Usa como máximo ${TASK_TITLE_MAX} caracteres.`); bad = true; }
@@ -138,25 +145,34 @@ export function openTaskEdit(app, taskId) {
       if (bad) return false;
       const changes = {};
       const sentBase = {};
-      for (const k of Object.keys(values)) {
-        if (values[k] !== base[k]) { changes[k] = values[k]; sentBase[k] = rawBase[k]; }
+      for (const k of KEYS) {
+        if (values[k] !== base[k]) { changes[k] = values[k]; sentBase[k] = raw[k]; }
       }
       if (!Object.keys(changes).length) return true;
       await app.mutate('update_task', { id: taskId, changes, base: sentBase }, ctx.opId);
       return true;
     },
     onConflict(err) {
+      // Se recargan los campos en conflicto y los que no se han tocado (con lo que cambió en
+      // el otro dispositivo); lo cambiado aquí sin conflicto se conserva con su base anterior,
+      // para que el servidor lo vuelva a comprobar. Así, volver a guardar no deshace en
+      // silencio lo que cambió la otra persona. Primero err.current (la tarea tal como la tiene
+      // el servidor), que vale aunque falle la recarga del estado tras el conflicto.
       const fresh = (err && err.current) || findTask(app, taskId).task;
       if (!fresh) return;
       const snap = snapshot(fresh);
-      for (const name of conflictFieldNames(err)) {
-        if (name === 'title') title.value = snap.title;
-        if (name === 'assignee') assignee.value = snap.assignee || '';
-        if (name === 'due_date') due.value = snap.due_date || '';
-        if (name === 'note') note.value = snap.note;
+      const merged = mergeAfterConflict({
+        keys: KEYS, current: shown(), base, raw, fresh: snap, freshRaw: rawValues(fresh),
+        conflicts: conflictFieldNames(err),
+      });
+      for (const k of merged.reload) {
+        if (k === 'title') title.value = snap.title;
+        if (k === 'assignee') assignee.value = snap.assignee || '';
+        if (k === 'due_date') due.value = snap.due_date || '';
+        if (k === 'note') note.value = snap.note;
       }
-      base = snap;
-      Object.assign(rawBase, { title: fresh.title, assignee: fresh.assignee ?? null, due_date: fresh.due_date ?? null, note: fresh.note ?? '' });
+      base = merged.base;
+      raw = merged.raw;
     },
   });
 }
