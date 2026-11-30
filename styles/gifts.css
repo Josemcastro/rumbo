@@ -1,0 +1,249 @@
+/* «Rumbo» — estilos de la sección «Regalos» (listas de deseos, js/views/gifts.js y
+   js/forms/gifts.js). Se carga después de styles.css: usad siempre sus variables (--surface,
+   --text, --accent…) para que el modo claro y el oscuro funcionen. */
+
+/* Texto en acento sobre fondos teñidos (--accent-soft, --bg, avisos): --accent se queda en
+   4,1:1 en modo claro, así que se usa --accent-text de styles.css (o --accent-hover, 5,2:1, si
+   faltara). El dominio de «Ver artículo» va en un gris algo más oscuro que --muted (4,45:1 sobre
+   --accent-soft). En modo oscuro todo eso ya pasa y se mantiene; solo al pasar el ratón por
+   «Ver artículo» (fondo más claro) hace falta --accent-hover. */
+:root {
+  --gift-ink: var(--accent-text, var(--accent-hover));
+  --gift-ink-hover: var(--gift-ink);
+  --gift-ink-muted: color-mix(in srgb, var(--muted) 75%, var(--text));
+}
+:root[data-theme="dark"] {
+  --gift-ink-hover: var(--accent-hover);
+  --gift-ink-muted: var(--muted);
+}
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) {
+    --gift-ink-hover: var(--accent-hover);
+    --gift-ink-muted: var(--muted);
+  }
+}
+
+/* ---------- Control segmentado (lista de cada uno y filtro) ---------- */
+
+.gift-seg {
+  display: grid; grid-auto-flow: column; grid-auto-columns: minmax(0, 1fr);
+  width: 100%; max-width: 440px; margin: 0 auto; padding: 0; min-width: 0;
+  background: var(--surface); border: 1px solid var(--border-soft); border-radius: 999px;
+  box-shadow: var(--shadow);
+}
+.gift-lists { margin-top: -8px; }
+.gift-filter { max-width: 360px; }
+.gift-seg-option { position: relative; display: flex; min-width: 0; }
+.gift-seg-item {
+  position: relative; flex: 1 1 auto; display: flex; align-items: center; justify-content: center; gap: 6px;
+  min-width: 0; min-height: 44px; padding: 0 14px; border-radius: 999px;
+  color: var(--muted); font-size: 0.9375rem; font-weight: 500; cursor: pointer;
+  -webkit-tap-highlight-color: transparent;
+}
+.gift-lists .gift-seg-item { min-height: 48px; font-size: 1rem; }
+.gift-seg-item::before {
+  content: ""; position: absolute; inset: 4px; border-radius: 999px;
+  transition: background-color 0.15s ease;
+}
+.gift-seg-item:hover { color: var(--text); text-decoration: none; }
+.gift-seg-item.is-current,
+.gift-seg-option input:checked + .gift-seg-item { color: var(--gift-ink); }
+.gift-seg-item.is-current::before,
+.gift-seg-option input:checked + .gift-seg-item::before { background: var(--accent-soft); }
+.gift-seg-text, .gift-seg-count { position: relative; }
+.gift-seg-text { min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+/* Listas: solo «Mi lista» o el nombre; si aun así no cabe, en dos líneas antes que cortado. */
+.gift-lists .gift-seg-text {
+  display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; line-clamp: 2;
+  white-space: normal; overflow-wrap: anywhere; text-align: center; line-height: 1.2;
+}
+.gift-seg-count {
+  flex: none; min-width: 22px; padding: 1px 7px; border-radius: 999px;
+  background: var(--surface-2); color: var(--muted);
+  font-size: 0.75rem; font-weight: 600; line-height: 1.5; text-align: center; font-variant-numeric: tabular-nums;
+}
+.gift-seg-option input:checked + .gift-seg-item .gift-seg-count { background: var(--surface); color: var(--gift-ink); }
+a.gift-seg-item:focus-visible { outline: 3px solid var(--focus); outline-offset: -2px; border-radius: 999px; }
+.gift-seg-option input:focus-visible + .gift-seg-item { outline: 3px solid var(--focus); outline-offset: -2px; }
+
+/* ---------- Avisos de privacidad ---------- */
+
+/* «Estás como Daniel · Cambiar» y la nota de privacidad, juntas bajo el selector de listas. */
+.gift-who { display: flex; flex-direction: column; align-items: center; gap: 2px; margin-top: -14px; min-width: 0; }
+.gift-identity {
+  display: flex; flex-wrap: wrap; align-items: center; justify-content: center; gap: 0 6px; max-width: 100%;
+  color: var(--muted); font-size: 0.875rem; text-align: center; overflow-wrap: anywhere;
+}
+.gift-identity strong { color: var(--text); font-weight: 600; }
+.gift-identity-change {
+  min-height: 44px; padding: 0 8px; margin: 0 -8px; border: 0; border-radius: var(--radius-s);
+  background: transparent; color: var(--gift-ink); font: inherit; font-weight: 600; cursor: pointer;
+  -webkit-tap-highlight-color: transparent;
+}
+.gift-identity-change:hover { text-decoration: underline; }
+.gift-identity-change:focus-visible { outline: 3px solid var(--focus); outline-offset: -6px; }
+.gift-me-sheet { display: flex; flex-direction: column; gap: 16px; }
+
+.gift-privacy {
+  max-width: 520px; margin: 0 auto; padding: 0 8px;
+  color: var(--muted); font-size: 0.875rem; text-align: center; overflow-wrap: anywhere;
+}
+.gift-privacy .icon { width: 16px; height: 16px; margin: -2px 6px 0 0; }
+.gift-privacy strong { color: var(--text); font-weight: 600; }
+
+.gift-whoami { display: flex; flex-direction: column; gap: 14px; padding: 16px; }
+.gift-whoami-head { display: flex; gap: 12px; align-items: flex-start; }
+.gift-whoami-icon {
+  width: 36px; height: 36px; flex: none; border-radius: 50%;
+  display: flex; align-items: center; justify-content: center;
+  background: var(--accent-soft); color: var(--accent);
+}
+.gift-whoami-icon .icon { width: 18px; height: 18px; }
+.gift-whoami-text { display: flex; flex-direction: column; gap: 4px; min-width: 0; }
+.gift-whoami-title { font-size: 1rem; font-weight: 600; }
+.gift-whoami-text p { color: var(--muted); font-size: 0.875rem; overflow-wrap: anywhere; }
+.gift-whoami-title:focus { outline: none; } /* recibe el foco al aparecer la confirmación */
+/* Confirmar la identidad antes de enseñar reservas. */
+.gift-gate-actions { display: flex; flex-wrap: wrap; gap: 10px; }
+.gift-gate-actions .btn { flex: 1 1 auto; }
+
+/* Avisos de quien regala: la otra persona quitó o recibió algo reservado. */
+.gift-notices { display: flex; flex-direction: column; gap: 10px; min-width: 0; }
+.gift-notices .notice-text { gap: 2px; }
+.gift-notices .notice-text p { overflow-wrap: anywhere; }
+.gift-notice-ok, .gift-changed-ok { margin: -4px 0 -8px -12px; color: var(--gift-ink); }
+
+/* ---------- Tallas y gustos ---------- */
+
+.gift-profile { display: flex; flex-direction: column; gap: 14px; padding: 16px 18px 18px; min-width: 0; }
+.gift-profile.is-empty { align-items: center; text-align: center; }
+.gift-profile-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; min-height: 44px; margin: -6px -10px -6px 0; }
+.gift-profile.is-empty .gift-profile-head { justify-content: center; margin-right: 0; }
+.gift-profile-title { display: flex; align-items: center; gap: 8px; font-size: 1.0625rem; font-weight: 600; min-width: 0; }
+.gift-profile-title .icon { color: var(--accent); }
+.gift-profile-empty { color: var(--muted); max-width: 420px; }
+/* Tallas: fichas compactas («Calzado 38»); gustos: etiqueta y texto en la misma línea. */
+.gift-sizes { list-style: none; display: flex; flex-wrap: wrap; gap: 6px; }
+.gift-size {
+  display: inline-flex; align-items: baseline; gap: 6px; max-width: 100%; min-height: 32px; padding: 5px 12px;
+  border-radius: 999px; background: var(--surface-2); font-size: 0.875rem;
+}
+.gift-size-label { flex: none; color: var(--muted); }
+.gift-size strong { min-width: 0; font-weight: 600; overflow-wrap: anywhere; }
+.gift-tastes { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 320px), 1fr)); gap: 8px 28px; margin: 0; }
+.gift-taste { min-width: 0; font-size: 0.9375rem; overflow-wrap: anywhere; }
+.gift-taste dt, .gift-taste dd { display: inline; margin: 0; }
+.gift-taste dt { color: var(--muted); font-weight: 500; }
+.gift-taste dt::after { content: ": "; }
+.gift-taste dt .icon { width: 16px; height: 16px; margin: -3px 6px 0 0; }
+.gift-taste dd { white-space: pre-wrap; }
+
+/* ---------- Lista de deseos ---------- */
+
+.gift-list { gap: 16px; }
+.gift-grid { list-style: none; display: grid; grid-template-columns: minmax(0, 1fr); gap: 12px; }
+.gift-item { display: flex; min-width: 0; }
+.gift-item > * { flex: 1 1 auto; min-width: 0; }
+.gift-empty .icon { width: 30px; height: 30px; color: var(--muted); margin-bottom: 2px; }
+
+.gift-card { display: flex; flex-direction: column; gap: 12px; padding: 16px; min-width: 0; }
+.gift-card.is-received { background: color-mix(in srgb, var(--surface) 70%, var(--bg)); }
+.gift-card-head { display: flex; align-items: flex-start; gap: 12px; min-width: 0; }
+.gift-cat {
+  width: 42px; height: 42px; flex: none; border-radius: 12px;
+  display: flex; align-items: center; justify-content: center;
+  background: var(--accent-soft); color: var(--accent);
+}
+.gift-cat .icon { width: 22px; height: 22px; }
+.gift-card.is-received .gift-cat { background: var(--surface-2); color: var(--muted); }
+.gift-card-titles { flex: 1 1 auto; min-width: 0; display: flex; flex-direction: column; gap: 2px; padding-top: 1px; }
+.gift-card-title { font-size: 1.0625rem; font-weight: 600; line-height: 1.3; overflow-wrap: anywhere; }
+.gift-card-meta { color: var(--muted); font-size: 0.875rem; overflow-wrap: anywhere; }
+.gift-card-head .menu-wrap { margin: -8px -10px 0 0; }
+.gift-card-tags { display: flex; flex-wrap: wrap; gap: 6px; }
+.gift-priority.is-high { color: var(--danger); background: var(--danger-soft); }
+.gift-priority.is-medium { color: var(--gift-ink); background: var(--accent-soft); }
+.gift-received { color: var(--success); background: var(--success-soft); }
+.gift-had-reserved { color: var(--gift-ink); background: var(--accent-soft); }
+
+.gift-chips { list-style: none; display: flex; flex-wrap: wrap; gap: 6px; }
+.gift-chip {
+  display: inline-flex; align-items: center; gap: 6px; max-width: 100%; min-height: 30px; padding: 4px 11px 4px 9px;
+  border-radius: 999px; border: 1px solid var(--border-soft); background: var(--surface-2);
+  font-size: 0.8125rem; font-weight: 500;
+}
+.gift-chip .icon { width: 15px; height: 15px; color: var(--muted); }
+.gift-chip-text { min-width: 0; overflow-wrap: anywhere; font-variant-numeric: tabular-nums; }
+.gift-notes { color: var(--muted); font-size: 0.9375rem; white-space: pre-wrap; overflow-wrap: anywhere; }
+
+.gift-card-foot { display: flex; flex-direction: column; gap: 10px; margin-top: auto; min-width: 0; }
+.gift-link {
+  display: flex; align-items: center; gap: 8px; min-width: 0; min-height: 44px; padding: 10px 14px;
+  border-radius: 12px; background: var(--accent-soft); color: var(--gift-ink);
+  font-size: 0.9375rem; font-weight: 600; -webkit-tap-highlight-color: transparent;
+  transition: background-color 0.15s ease;
+}
+.gift-link:hover { text-decoration: none; color: var(--gift-ink-hover); background: color-mix(in srgb, var(--accent) 18%, var(--surface)); }
+.gift-link:active { transform: scale(0.99); }
+.gift-link .icon { width: 18px; height: 18px; }
+.gift-link-label { flex: none; }
+.gift-link-domain {
+  margin-left: auto; min-width: 0; color: var(--gift-ink-muted); font-size: 0.8125rem; font-weight: 500;
+  white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+}
+
+.gift-reserve { display: flex; flex-direction: column; gap: 8px; min-width: 0; }
+.gift-reserve-btn { width: 100%; }
+.gift-reserve-row { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 4px 8px; }
+.gift-mine { display: inline-flex; align-items: center; gap: 6px; color: var(--success); font-size: 0.9375rem; font-weight: 600; }
+.gift-mine .icon { width: 18px; height: 18px; }
+.gift-unreserve-btn { margin-right: -8px; }
+.gift-changed {
+  display: flex; align-items: flex-start; gap: 6px; padding: 8px 10px 6px; border-radius: var(--radius-s);
+  background: var(--warning-soft); color: var(--text); font-size: 0.8125rem;
+}
+.gift-changed > .icon { width: 16px; height: 16px; margin-top: 1px; flex: none; color: var(--warning); }
+.gift-changed-text { display: flex; flex-direction: column; align-items: flex-start; min-width: 0; }
+.gift-changed-text p { overflow-wrap: anywhere; }
+
+/* «+ Añadir a mi lista»: discontinua, como «Nuevo objetivo». */
+.gift-add {
+  display: flex; align-items: center; justify-content: center; gap: 8px;
+  width: 100%; min-height: 64px; padding: 16px;
+  border: 1.5px dashed var(--border); border-radius: var(--radius-l); background: transparent;
+  color: var(--gift-ink); font: inherit; font-weight: 600; text-align: center; cursor: pointer;
+  -webkit-tap-highlight-color: transparent;
+  transition: background-color 0.15s ease, border-color 0.15s ease;
+}
+.gift-add .icon { width: 22px; height: 22px; }
+.gift-add:hover { background: var(--accent-soft); border-color: var(--accent); }
+.gift-add:focus-visible { outline: 3px solid var(--focus); outline-offset: 2px; }
+
+/* ---------- Formularios ---------- */
+
+/* Dos campos por fila si caben; si uno está oculto, el otro ocupa toda la fila. */
+.gift-form-row { display: grid; grid-template-columns: repeat(auto-fit, minmax(200px, 1fr)); gap: 16px; }
+.gift-picks { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 2px; }
+.gift-pick {
+  min-width: 44px; min-height: 44px; padding: 0 12px;
+  border: 1px solid var(--border); border-radius: 999px; background: var(--surface); color: var(--text);
+  font: inherit; font-size: 0.875rem; font-weight: 500; font-variant-numeric: tabular-nums; cursor: pointer;
+  -webkit-tap-highlight-color: transparent;
+}
+.gift-pick:hover { border-color: var(--muted); }
+.gift-pick.is-profile { border-style: dashed; border-color: var(--accent); color: var(--accent); }
+.gift-pick[aria-pressed="true"] { border-style: solid; border-color: var(--accent); background: var(--accent-soft); color: var(--gift-ink); box-shadow: inset 0 0 0 1px var(--accent); }
+/* Prioridad: tres opciones en una fila también a 320 px. */
+.gift-priority-field .segmented-options { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 6px; }
+.gift-priority-field .segment { padding: 8px 4px; }
+.gift-priority-field .segment-title { font-size: 0.875rem; overflow-wrap: normal; line-height: 1.25; }
+.gift-fieldset { display: flex; flex-direction: column; gap: 12px; min-width: 0; margin: 0; padding: 0; border: 0; }
+.gift-legend { float: left; width: 100%; margin-bottom: 12px; padding: 0; font-size: 1rem; font-weight: 600; }
+.gift-legend + * { clear: both; }
+.gift-size-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; }
+
+/* ---------- Pantallas más anchas ---------- */
+
+@media (min-width: 720px) {
+  .gift-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}

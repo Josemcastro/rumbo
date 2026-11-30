@@ -1,0 +1,288 @@
+/* «Rumbo» — estilos de la sección «Planes» (calendario compartido, js/views/planner.js y
+   js/forms/planner.js). Se carga después de styles.css: usa siempre sus variables (--surface,
+   --text, --accent…) para que el modo claro y el oscuro funcionen. */
+
+/* ---------- Colores de las categorías ----------
+   Diez colores con contraste de al menos 3:1 sobre las superficies de los dos temas (los
+   puntos y las barras). El nombre de la categoría siempre acompaña al color. */
+:root {
+  --cat-plan: #0071e3;
+  --cat-date: #d12f6b;
+  --cat-trip: #00838f;
+  --cat-family: #c25e00;
+  --cat-friends: #8e3fc4;
+  --cat-work: #5856d6;
+  --cat-health: #d70015;
+  --cat-home: #1b7f37;
+  --cat-birthday: #9a7400;
+  --cat-other: #6e6e73;
+}
+
+:root[data-theme="dark"] {
+  --cat-plan: #2997ff;
+  --cat-date: #ff6b9a;
+  --cat-trip: #4fd1e0;
+  --cat-family: #ffa53d;
+  --cat-friends: #c77dff;
+  --cat-work: #8e8cff;
+  --cat-health: #ff6961;
+  --cat-home: #4cd472;
+  --cat-birthday: #ffd426;
+  --cat-other: #a1a1a6;
+}
+
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) {
+    --cat-plan: #2997ff;
+    --cat-date: #ff6b9a;
+    --cat-trip: #4fd1e0;
+    --cat-family: #ffa53d;
+    --cat-friends: #c77dff;
+    --cat-work: #8e8cff;
+    --cat-health: #ff6961;
+    --cat-home: #4cd472;
+    --cat-birthday: #ffd426;
+    --cat-other: #a1a1a6;
+  }
+}
+
+.cat-plan { --cat: var(--cat-plan); }
+.cat-date { --cat: var(--cat-date); }
+.cat-trip { --cat: var(--cat-trip); }
+.cat-family { --cat: var(--cat-family); }
+.cat-friends { --cat: var(--cat-friends); }
+.cat-work { --cat: var(--cat-work); }
+.cat-health { --cat: var(--cat-health); }
+.cat-home { --cat: var(--cat-home); }
+.cat-birthday { --cat: var(--cat-birthday); }
+.cat-other { --cat: var(--cat-other); }
+
+/* ---------- Estructura de la vista ---------- */
+
+.planner-layout { display: flex; flex-direction: column; gap: 28px; min-width: 0; }
+.planner-col { display: flex; flex-direction: column; gap: 16px; min-width: 0; }
+.planner-col-list { gap: 28px; }
+.planner-actions { display: flex; justify-content: center; }
+.planner-new { width: 100%; max-width: 360px; }
+
+/* ---------- Calendario del mes ---------- */
+
+.planner-cal { padding: 8px 6px 6px; }
+.planner-toolbar { display: flex; align-items: center; gap: 4px; padding: 2px 0 6px 10px; min-width: 0; }
+.planner-month {
+  flex: 1 1 auto; min-width: 0;
+  font-size: 1.1875rem; line-height: 1.2; font-weight: 600; letter-spacing: -0.015em;
+  overflow-wrap: anywhere;
+}
+.planner-month-year { color: var(--muted); font-weight: 500; }
+.planner-nav { display: flex; align-items: center; gap: 2px; flex: none; }
+.planner-today { margin-right: 2px; padding-left: 14px; padding-right: 14px; }
+.planner-nav .icon-btn { color: var(--accent); }
+.planner-nav .icon-btn:hover { background: var(--accent-soft); color: var(--accent); }
+.planner-nav .icon-btn .icon { width: 22px; height: 22px; }
+
+.planner-grid { width: 100%; table-layout: fixed; border-collapse: collapse; border-spacing: 0; }
+.planner-grid th {
+  padding: 2px 0 6px; text-align: center;
+  font-size: 0.75rem; font-weight: 600; color: var(--muted); letter-spacing: 0.02em;
+}
+.planner-grid td { padding: 1px 0; text-align: center; vertical-align: top; }
+
+.planner-day {
+  width: 100%; min-height: 50px;
+  display: flex; flex-direction: column; align-items: center; justify-content: flex-start; gap: 3px;
+  padding: 3px 0 5px; margin: 0;
+  border: 0; border-radius: 12px; background: transparent; color: var(--text);
+  font: inherit; cursor: pointer; -webkit-tap-highlight-color: transparent;
+}
+.planner-num {
+  width: 34px; height: 34px; border-radius: 50%;
+  display: flex; align-items: center; justify-content: center;
+  font-size: 1.0625rem; font-variant-numeric: tabular-nums; line-height: 1;
+  transition: background-color 0.15s ease, color 0.15s ease;
+}
+.planner-day:hover .planner-num { background: var(--surface-2); }
+.planner-day:active .planner-num { transform: scale(0.94); }
+.planner-day.is-outside { color: var(--muted); }
+.planner-day.is-outside .planner-dots { opacity: 0.55; }
+/* Hoy: número en el color de acento, en negrita y con un aro (no depende solo del color). */
+.planner-day.is-today .planner-num { color: var(--accent); font-weight: 700; box-shadow: inset 0 0 0 1.5px currentColor; }
+.planner-day.is-selected .planner-num,
+.planner-day.is-selected:hover .planner-num { background: var(--accent); color: var(--on-accent); font-weight: 600; box-shadow: none; }
+.planner-day:focus-visible { outline: 3px solid var(--focus); outline-offset: -3px; border-radius: 12px; }
+
+.planner-dots { display: flex; align-items: center; justify-content: center; gap: 3px; height: 6px; }
+.planner-dot { width: 6px; height: 6px; border-radius: 50%; background: var(--cat); flex: none; }
+.planner-more { font-size: 0.75rem; font-weight: 700; line-height: 6px; color: var(--muted); margin-left: 1px; }
+
+/* ---------- Secciones (día elegido y próximos planes) ---------- */
+
+.planner-section-head { display: flex; flex-direction: column; align-items: center; gap: 2px; text-align: center; }
+.planner-section-sub { color: var(--muted); font-size: 0.875rem; }
+.planner-empty {
+  padding: 18px 16px; text-align: center; color: var(--muted);
+  border: 1px dashed var(--border); border-radius: var(--radius-l);
+}
+.planner-more-btn { align-self: center; }
+
+.planner-first { align-items: center; text-align: center; gap: 10px; padding: 28px 20px; }
+.planner-first > .icon { width: 32px; height: 32px; color: var(--accent); }
+.planner-first .empty-title { font-size: 1.0625rem; }
+.planner-first .btn { margin-top: 6px; }
+
+/* ---------- Filas de planes ---------- */
+
+.plan-list {
+  list-style: none; display: flex; flex-direction: column;
+  background: var(--surface); border: 1px solid var(--border-soft); border-radius: var(--radius-l);
+  box-shadow: var(--shadow); overflow: hidden;
+}
+.plan-list > li + li { border-top: 1px solid var(--border-soft); }
+.plan-row {
+  display: flex; align-items: stretch; gap: 12px; width: 100%; min-height: 64px;
+  padding: 12px 10px 12px 12px; margin: 0;
+  border: 0; background: transparent; color: var(--text);
+  font: inherit; text-align: left; cursor: pointer; -webkit-tap-highlight-color: transparent;
+  transition: background-color 0.15s ease;
+}
+.plan-row:hover { background: var(--surface-2); }
+.plan-row:active { background: var(--border-soft); }
+.plan-row:focus-visible { outline: 3px solid var(--focus); outline-offset: -3px; border-radius: var(--radius-l); }
+.plan-bar { width: 4px; flex: none; border-radius: 4px; background: var(--cat); }
+.plan-main { flex: 1 1 auto; min-width: 0; display: flex; flex-direction: column; gap: 3px; }
+.plan-title { font-weight: 600; line-height: 1.3; overflow-wrap: anywhere; }
+.plan-line { display: flex; align-items: flex-start; gap: 6px; color: var(--muted); font-size: 0.875rem; line-height: 1.35; }
+.plan-line > span { min-width: 0; overflow-wrap: anywhere; }
+.plan-line .icon { width: 15px; height: 15px; margin-top: 1px; }
+.plan-tags { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 4px; }
+.plan-tag {
+  display: inline-flex; align-items: center; gap: 5px; max-width: 100%;
+  padding: 2px 9px 2px 8px; border-radius: 980px;
+  background: var(--surface-2); color: var(--muted);
+  font-size: 0.75rem; font-weight: 500; line-height: 1.5; overflow-wrap: anywhere;
+}
+.plan-tag .icon { width: 13px; height: 13px; }
+.plan-tag-dot { width: 8px; height: 8px; flex: none; border-radius: 50%; background: var(--cat); }
+.plan-tag.is-now { background: var(--accent-soft); color: var(--accent-text); }
+.plan-chevron { align-self: center; width: 16px; height: 16px; color: var(--muted); opacity: 0.6; }
+
+/* Fecha como hoja de calendario en «Próximos planes». */
+.plan-date { flex: none; width: 44px; display: flex; flex-direction: column; align-items: center; padding-top: 1px; line-height: 1.15; }
+.plan-date-wd { font-size: 0.6875rem; font-weight: 600; letter-spacing: 0.03em; text-transform: uppercase; color: var(--muted); white-space: nowrap; }
+.plan-date-day { font-size: 1.375rem; font-weight: 600; letter-spacing: -0.02em; font-variant-numeric: tabular-nums; }
+.plan-date-mo { font-size: 0.75rem; color: var(--muted); }
+.plan-date.is-today .plan-date-wd, .plan-date.is-today .plan-date-day { color: var(--accent); }
+
+/* ---------- Ficha de un plan ---------- */
+
+.plan-sheet .sheet-body { display: flex; flex-direction: column; gap: 18px; }
+.plan-chips { display: flex; flex-wrap: wrap; gap: 6px; }
+.plan-chips .plan-tag { font-size: 0.8125rem; padding: 4px 11px 4px 9px; }
+.plan-facts { display: flex; flex-direction: column; gap: 14px; margin: 0; }
+.plan-fact { display: grid; grid-template-columns: 22px minmax(0, 1fr); gap: 12px; align-items: start; }
+.plan-fact-icon { width: 20px; height: 20px; color: var(--muted); margin-top: 2px; }
+.plan-fact-body { min-width: 0; display: flex; flex-direction: column; gap: 2px; }
+.plan-fact dt { color: var(--muted); font-size: 0.8125rem; }
+.plan-fact dd { margin: 0; display: flex; flex-direction: column; align-items: flex-start; gap: 2px; overflow-wrap: anywhere; }
+.plan-fact-text { overflow-wrap: anywhere; }
+.plan-link {
+  display: inline-flex; align-items: center; gap: 6px; min-height: 44px; max-width: 100%;
+  font-weight: 500; overflow-wrap: anywhere;
+}
+.plan-link-icon { width: 16px; height: 16px; }
+.plan-detail-actions { display: flex; flex-direction: column; gap: 10px; }
+.plan-detail-actions .btn { width: 100%; }
+.plan-ics-status { color: var(--muted); font-size: 0.875rem; text-align: center; }
+.plan-ics-status:empty { display: none; }
+.plan-ics-status.is-error { color: var(--danger); }
+
+/* ---------- Formulario ---------- */
+
+.plan-group {
+  display: flex; flex-direction: column; gap: 14px; min-width: 0;
+  margin: 0; padding: 14px; border: 0; border-radius: var(--radius);
+  background: var(--surface-2);
+}
+/* Las dos horas, una al lado de otra. Si una etiqueta ocupa dos líneas (320 px), la subcuadrícula
+   mantiene los dos campos a la misma altura. */
+.plan-time-row { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); grid-template-rows: repeat(4, auto); gap: 0 12px; }
+.plan-time-row > .field { grid-row: span 4; display: grid; grid-template-rows: subgrid; gap: 0; }
+.plan-time-row > .field > .field-label { align-self: end; padding-bottom: 6px; }
+.plan-time-row > .field > .field-hint, .plan-time-row > .field > .field-error { margin-top: 6px; }
+
+/* Interruptor: casilla nativa con role="switch" (oculta a la vista, no al teclado) y su pista. */
+.plan-switch { gap: 4px; }
+.plan-switch-row {
+  position: relative; display: flex; align-items: center; justify-content: space-between; gap: 12px;
+  min-height: 44px; cursor: pointer;
+}
+.plan-switch-text { font-size: 0.9375rem; font-weight: 600; min-width: 0; }
+.plan-switch-input { position: absolute; opacity: 0; width: 1px; height: 1px; margin: 0; pointer-events: none; }
+.plan-switch-track {
+  position: relative; flex: none; width: 51px; height: 31px; border-radius: 999px;
+  background: var(--border); transition: background-color 0.2s ease;
+}
+.plan-switch-thumb {
+  position: absolute; top: 2px; left: 2px; width: 27px; height: 27px; border-radius: 50%;
+  background: #ffffff; box-shadow: 0 2px 4px rgba(0, 0, 0, 0.2), 0 0 1px rgba(0, 0, 0, 0.2);
+  transition: transform 0.2s ease;
+}
+.plan-switch-input:checked + .plan-switch-track { background: var(--success); }
+.plan-switch-input:checked + .plan-switch-track .plan-switch-thumb { transform: translateX(20px); }
+.plan-switch-input:focus-visible + .plan-switch-track { outline: 3px solid var(--focus); outline-offset: 2px; }
+
+/* Categorías: color + nombre, en dos o tres columnas. */
+.plan-cat-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(128px, 1fr)); gap: 8px; }
+.plan-cat-item { position: relative; min-width: 0; }
+.plan-cat-input { position: absolute; opacity: 0; width: 1px; height: 1px; margin: 0; }
+.plan-cat-option {
+  display: flex; align-items: center; gap: 10px; min-height: 44px; height: 100%;
+  padding: 10px 12px; border: 1px solid var(--border); border-radius: var(--radius-s);
+  background: var(--surface); cursor: pointer;
+}
+.plan-cat-swatch { width: 14px; height: 14px; flex: none; border-radius: 50%; background: var(--cat); }
+.plan-cat-name { font-weight: 500; min-width: 0; overflow-wrap: anywhere; }
+.plan-cat-input:checked + .plan-cat-option { border-color: var(--accent); box-shadow: inset 0 0 0 1px var(--accent); background: var(--accent-soft); }
+.plan-cat-input:focus-visible + .plan-cat-option { outline: 3px solid var(--focus); outline-offset: 2px; }
+
+/* ---------- Pantallas estrechas (320 px): el calendario ocupa todo el ancho ---------- */
+
+@media (max-width: 359px) {
+  .planner-cal {
+    margin-left: calc(-1 * var(--gutter)); margin-right: calc(-1 * var(--gutter));
+    padding-left: 0; padding-right: 0;
+    border-left: 0; border-right: 0; border-radius: 0;
+  }
+  .planner-toolbar { padding-right: 4px; padding-left: 12px; }
+  .planner-month { font-size: 1.0625rem; }
+  .planner-today { padding-left: 11px; padding-right: 11px; }
+  .plan-row { gap: 10px; padding-right: 8px; }
+}
+
+/* ---------- Pantallas más anchas ---------- */
+
+@media (min-width: 600px) {
+  .planner-cal { padding: 12px 12px 10px; }
+  .planner-toolbar { padding-left: 8px; }
+  .planner-day { min-height: 62px; padding-top: 5px; }
+  .planner-num { width: 38px; height: 38px; }
+  .plan-detail-actions { flex-direction: row; flex-wrap: wrap; }
+  .plan-detail-actions .btn { width: auto; flex: 1 1 auto; }
+  .plan-cat-grid { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+}
+
+/* Escritorio: el calendario a la izquierda (fijo al desplazarse) y las listas a la derecha. */
+@media (min-width: 960px) {
+  .planner-layout {
+    display: grid; grid-template-columns: minmax(0, 1.12fr) minmax(0, 1fr);
+    gap: 32px; align-items: start;
+  }
+}
+/* Solo si cabe entero: así «Nuevo plan» nunca queda escondido bajo la barra inferior. */
+@media (min-width: 960px) and (min-height: 760px) {
+  .planner-col-cal { position: sticky; top: 72px; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .planner-day:active .planner-num { transform: none; }
+}
