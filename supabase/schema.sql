@@ -15,6 +15,13 @@
 --     aplica idempotencia por op_id, ejecuta la acción, reproduce el libro de
 --     movimientos completo (si toca dinero) e incrementa la revisión.
 --   * Importes en céntimos (bigint). Sin extensiones.
+--   * Además de ahorros, objetivos y tareas: contratos firmados por los dos
+--     (inmutables una vez firmados), un calendario de planes compartido y las
+--     listas de regalos de cada persona con su perfil de tallas y gustos.
+--
+-- Actualizar una instalación existente: ejecutar este archivo completo encima.
+-- Solo añade tablas, índices y funciones (create ... if not exists / create or
+-- replace); los datos que ya existen no se tocan.
 -- =============================================================================
 
 -- Roles de Supabase (ya existen en Supabase; se crean solo en entornos de prueba
@@ -145,16 +152,156 @@ create table if not exists rumbo.ops (
   primary key (space_id, op_id)
 );
 
+-- Contratos: acuerdos escritos que firman los dos. Desde la primera firma el
+-- texto queda congelado (status 'signing'); firmado por ambos ('signed') ya no
+-- se puede modificar ni borrar nunca: solo rescindir, también con la firma de
+-- los dos ('rescinded'), conservando el texto y todas las firmas.
+-- content_hash: SHA-256 del contenido, guardado al congelarse (ver
+-- rumbo.contract_hash). Los disparadores de más abajo impiden cambiarlo.
+-- doc_format: versión de la redacción que la app genera alrededor de estos
+-- campos (encabezado, «REUNIDOS», fórmulas de cierre…). Se fija al crear el
+-- contrato, no se edita y entra en la huella: un contrato firmado se sigue
+-- mostrando con la redacción con la que se firmó.
+create table if not exists rumbo.contracts (
+  id              bigint generated always as identity primary key,
+  space_id        bigint      not null references rumbo.spaces (id) on delete cascade,
+  title           text        not null check (char_length(title) between 1 and 120),
+  template        text        not null default 'custom' check (template ~ '^[a-z_]{1,30}$'),
+  doc_format      smallint    not null default 1 check (doc_format between 1 and 999),
+  place           text        not null default '' check (char_length(place) <= 120),
+  party_a_name    text        not null check (char_length(party_a_name) between 1 and 80),
+  party_b_name    text        not null check (char_length(party_b_name) between 1 and 80),
+  effective_date  date        null,
+  end_date        date        null,
+  intro           text        not null default '' check (char_length(intro) <= 6000),
+  clauses         jsonb       not null check (case when jsonb_typeof(clauses) = 'array'
+                                                   then jsonb_array_length(clauses) between 1 and 60
+                                                   else false end),
+  status          text        not null default 'draft' check (status in ('draft', 'signing', 'signed', 'rescinded')),
+  content_hash    text        null check (content_hash ~ '^[0-9a-f]{64}$'),
+  created_at      timestamptz not null default now(),
+  updated_at      timestamptz not null default now(),
+  signed_at       timestamptz null,
+  rescinded_at    timestamptz null,
+  constraint contracts_dates_check check (end_date is null or effective_date is null or end_date >= effective_date),
+  constraint contracts_hash_check check ((status = 'draft') = (content_hash is null)),
+  constraint contracts_signed_at_check check ((status in ('signed', 'rescinded')) = (signed_at is not null)),
+  constraint contracts_rescinded_at_check check ((status = 'rescinded') = (rescinded_at is not null))
+);
+create index if not exists contracts_space_idx on rumbo.contracts (space_id, id);
+-- Re-ejecutable: añade doc_format si la tabla se creó con una versión de este
+-- archivo anterior a la columna (en producción, la tabla nace ya con ella).
+alter table rumbo.contracts add column if not exists doc_format smallint not null default 1
+  check (doc_format between 1 and 999);
+
+-- Firmas: 'sign' firma el contrato; 'rescind' firma su rescisión. Cada firma
+-- guarda el nombre escrito, el trazo manuscrito (solo datos de trazado SVG) y
+-- la huella del contenido firmado. Una por persona y propósito.
+create table if not exists rumbo.contract_signatures (
+  id             bigint generated always as identity primary key,
+  contract_id    bigint      not null references rumbo.contracts (id) on delete cascade,
+  signer         text        not null check (signer in ('a', 'b')),
+  purpose        text        not null check (purpose in ('sign', 'rescind')),
+  typed_name     text        not null check (char_length(typed_name) between 1 and 80),
+  signature_svg  text        not null check (char_length(signature_svg) between 1 and 20000
+                                             and signature_svg ~ '^[MmLlHhVvCcQqZz0-9 ,.-]+$'),
+  content_hash   text        not null check (content_hash ~ '^[0-9a-f]{64}$'),
+  signed_at      timestamptz not null default now(),
+  constraint contract_signatures_unique unique (contract_id, signer, purpose)
+);
+
+-- Planes: calendario compartido. Fechas y horas «de reloj» (sin zona horaria).
+-- Un plan dura como máximo 366 días (y menos que su periodo si se repite).
+create table if not exists rumbo.events (
+  id            bigint generated always as identity primary key,
+  space_id      bigint      not null references rumbo.spaces (id) on delete cascade,
+  title         text        not null check (char_length(title) between 1 and 120),
+  start_date    date        not null,
+  end_date      date        null,
+  all_day       boolean     not null default false,
+  start_time    time        null,
+  end_time      time        null,
+  place         text        not null default '' check (char_length(place) <= 200),
+  url           text        not null default '' check (char_length(url) <= 2000
+                                                       and (url = '' or url ~* '^https?://[^[:space:][:cntrl:]<>"]+$')),
+  notes         text        not null default '' check (char_length(notes) <= 2000),
+  category      text        not null default 'plan' check (category in ('plan', 'date', 'trip', 'family', 'friends',
+                                                                       'work', 'health', 'home', 'birthday', 'other')),
+  who           text        not null default 'both' check (who in ('both', 'a', 'b')),
+  repeat        text        not null default 'none' check (repeat in ('none', 'weekly', 'monthly', 'yearly')),
+  repeat_until  date        null,
+  created_at    timestamptz not null default now(),
+  updated_at    timestamptz not null default now(),
+  constraint events_end_date_check check (end_date is null or (end_date >= start_date and end_date - start_date <=
+    case repeat when 'weekly' then 6 when 'monthly' then 27 when 'yearly' then 364 else 365 end)),
+  constraint events_times_check check (case when all_day then start_time is null and end_time is null
+                                            else start_time is not null end),
+  constraint events_end_time_check check (end_time is null or (start_time is not null
+    and (coalesce(end_date, start_date) > start_date or end_time > start_time))),
+  constraint events_repeat_until_check check (repeat_until is null or (repeat <> 'none' and repeat_until >= start_date))
+);
+create index if not exists events_space_idx on rumbo.events (space_id, start_date);
+
+-- Regalos: la lista de deseos de cada persona (owner). La otra persona puede
+-- marcar «lo regalo yo» (reserved_by, siempre distinto de owner).
+create table if not exists rumbo.gifts (
+  id           bigint generated always as identity primary key,
+  space_id     bigint      not null references rumbo.spaces (id) on delete cascade,
+  owner        text        not null check (owner in ('a', 'b')),
+  name         text        not null check (char_length(name) between 1 and 120),
+  category     text        not null default 'other' check (category in ('clothing', 'shoes', 'accessories', 'jewelry',
+                                                                        'beauty', 'tech', 'books', 'home', 'experience',
+                                                                        'hobby', 'other')),
+  brand        text        not null default '' check (char_length(brand) <= 80),
+  store        text        not null default '' check (char_length(store) <= 80),
+  size         text        not null default '' check (char_length(size) <= 40),
+  color        text        not null default '' check (char_length(color) <= 60),
+  price_cents  bigint      null check (price_cents > 0 and price_cents <= 100000000000),
+  url          text        not null default '' check (char_length(url) <= 2000
+                                                      and (url = '' or url ~* '^https?://[^[:space:][:cntrl:]<>"]+$')),
+  notes        text        not null default '' check (char_length(notes) <= 1000),
+  priority     text        not null default 'medium' check (priority in ('high', 'medium', 'low')),
+  status       text        not null default 'wanted' check (status in ('wanted', 'received')),
+  reserved_by  text        null check (reserved_by in ('a', 'b')),
+  reserved_at  timestamptz null,
+  received_at  timestamptz null,
+  created_at   timestamptz not null default now(),
+  updated_at   timestamptz not null default now(),
+  constraint gifts_reserved_check check (reserved_by is null or reserved_by <> owner),
+  constraint gifts_reserved_at_check check ((reserved_by is null) = (reserved_at is null)),
+  constraint gifts_received_at_check check ((status = 'received') = (received_at is not null))
+);
+create index if not exists gifts_space_idx on rumbo.gifts (space_id, owner, id);
+
+-- Perfil de regalos de cada persona (tallas y gustos). Se crea al guardarlo
+-- por primera vez; hasta entonces la API devuelve valores vacíos.
+create table if not exists rumbo.gift_profiles (
+  space_id         bigint      not null references rumbo.spaces (id) on delete cascade,
+  person           text        not null check (person in ('a', 'b')),
+  sizes            jsonb       not null default '{}'::jsonb check (jsonb_typeof(sizes) = 'object'),
+  favorite_colors  text        not null default '' check (char_length(favorite_colors) <= 300),
+  favorite_brands  text        not null default '' check (char_length(favorite_brands) <= 300),
+  likes            text        not null default '' check (char_length(likes) <= 1000),
+  dislikes         text        not null default '' check (char_length(dislikes) <= 1000),
+  updated_at       timestamptz not null default now(),
+  primary key (space_id, person)
+);
+
 -- Defensa en profundidad: RLS activado y sin políticas (nadie salvo el
 -- propietario de las funciones puede leer o escribir directamente).
-alter table rumbo.settings     enable row level security;
-alter table rumbo.spaces       enable row level security;
-alter table rumbo.tabs         enable row level security;
-alter table rumbo.goals        enable row level security;
-alter table rumbo.budget_items enable row level security;
-alter table rumbo.tasks        enable row level security;
-alter table rumbo.movements    enable row level security;
-alter table rumbo.ops          enable row level security;
+alter table rumbo.settings            enable row level security;
+alter table rumbo.spaces              enable row level security;
+alter table rumbo.tabs                enable row level security;
+alter table rumbo.goals               enable row level security;
+alter table rumbo.budget_items        enable row level security;
+alter table rumbo.tasks               enable row level security;
+alter table rumbo.movements           enable row level security;
+alter table rumbo.ops                 enable row level security;
+alter table rumbo.contracts           enable row level security;
+alter table rumbo.contract_signatures enable row level security;
+alter table rumbo.events              enable row level security;
+alter table rumbo.gifts               enable row level security;
+alter table rumbo.gift_profiles       enable row level security;
 
 -- -----------------------------------------------------------------------------
 -- Utilidades: errores, formato, fechas
@@ -271,6 +418,12 @@ $$;
 --   bool           booleano.
 --   date           'AAAA-MM-DD' válida ('date?' admite null o '').
 --   enum:a|b|c     uno de los valores ('enum?:…' admite null).
+--   time           hora 'HH:MM' de 00:00 a 23:59 ('HH:MM:SS' se acepta y se
+--                  guarda sin segundos; 'time?' admite null o '').
+--   url:MAX        enlace recortado que empieza por http:// o https:// sin
+--                  espacios, comillas ni < >; '' o null equivalen a ''.
+--   key:MIN:MAX    clave de letras minúsculas y guiones bajos ('key?' admite null).
+--   clauses        lista de cláusulas de contrato (ver rumbo.parse_clauses).
 -- Un '!' final en parse_obj marca el campo como obligatorio.
 -- Devuelve {"v": valor normalizado} o {"e": "mensaje"}.
 -- -----------------------------------------------------------------------------
@@ -293,6 +446,7 @@ declare
   v_month     int;
   v_day       int;
   v_last_day  int;
+  v_r         jsonb;
 begin
   if right(v_type, 1) = '?' then
     v_nullable := true;
@@ -305,6 +459,9 @@ begin
         return jsonb_build_object('v', '');
       end if;
       return jsonb_build_object('e', 'Este campo es obligatorio.');
+    end if;
+    if v_type = 'url' then
+      return jsonb_build_object('v', '');
     end if;
     if v_nullable then
       return jsonb_build_object('v', 'null'::jsonb);
@@ -385,6 +542,42 @@ begin
         return jsonb_build_object('e', 'Valor no válido.');
       end if;
       return jsonb_build_object('v', p_val);
+
+    when 'time' then
+      if v_jt = 'string' and p_val #>> '{}' = '' and v_nullable then
+        return jsonb_build_object('v', 'null'::jsonb);
+      end if;
+      if v_jt <> 'string' or (p_val #>> '{}') !~ '^([01][0-9]|2[0-3]):[0-5][0-9](:[0-5][0-9])?$' then
+        return jsonb_build_object('e', 'Hora no válida (HH:MM).');
+      end if;
+      return jsonb_build_object('v', to_jsonb(left(p_val #>> '{}', 5)));
+
+    when 'url' then
+      if v_jt <> 'string' then
+        return jsonb_build_object('e', 'Debe ser un texto.');
+      end if;
+      v_txt := regexp_replace(p_val #>> '{}', '^\s+|\s+$', '', 'g');
+      if char_length(v_txt) > v_arg1::int then
+        return jsonb_build_object('e', format('Máximo %s caracteres.', v_arg1));
+      end if;
+      if v_txt <> '' and v_txt !~* '^https?://[^[:space:][:cntrl:]<>"]+$' then
+        return jsonb_build_object('e', 'Escribe el enlace completo, empezando por https:// y sin espacios.');
+      end if;
+      return jsonb_build_object('v', to_jsonb(v_txt));
+
+    when 'key' then
+      if v_jt <> 'string' or (p_val #>> '{}') !~ '^[a-z_]+$'
+         or char_length(p_val #>> '{}') < v_arg1::int or char_length(p_val #>> '{}') > v_arg2::int then
+        return jsonb_build_object('e', 'Valor no válido.');
+      end if;
+      return jsonb_build_object('v', p_val);
+
+    when 'clauses' then
+      v_r := rumbo.parse_clauses(p_val, 'clauses');
+      if v_r -> 'errors' <> '{}'::jsonb then
+        return jsonb_build_object('e', coalesce(v_r -> 'errors' -> 'clauses', to_jsonb('Revisa las cláusulas.'::text)));
+      end if;
+      return jsonb_build_object('v', v_r -> 'items');
 
     else
       raise exception 'Especificación de campo desconocida: %', p_spec;
@@ -569,6 +762,128 @@ begin
   end if;
   return jsonb_build_object('items', v_items, 'errors', v_errors);
 end
+$$;
+
+-- Cláusulas de un contrato: {"items": [{title, body}], "errors": {...}}.
+-- De 1 a 60 cláusulas; título opcional (0..120) y texto obligatorio (1..6000).
+-- Se guardan normalizadas: solo title y body, recortados.
+create or replace function rumbo.parse_clauses(p_val jsonb, p_key text)
+returns jsonb
+language plpgsql
+immutable
+set search_path = ''
+as $$
+declare
+  v_items   jsonb := '[]'::jsonb;
+  v_errors  jsonb := '{}'::jsonb;
+  v_el      jsonb;
+  v_idx     bigint;
+  v_r       jsonb;
+  v_key     text;
+  v_msg     jsonb;
+begin
+  if p_val is null or jsonb_typeof(p_val) <> 'array' then
+    return jsonb_build_object('items', v_items,
+                              'errors', jsonb_build_object(p_key, 'Debe ser una lista de cláusulas.'));
+  end if;
+  if jsonb_array_length(p_val) = 0 then
+    return jsonb_build_object('items', v_items,
+                              'errors', jsonb_build_object(p_key, 'Añade al menos una cláusula.'));
+  end if;
+  if jsonb_array_length(p_val) > 60 then
+    return jsonb_build_object('items', v_items,
+                              'errors', jsonb_build_object(p_key, 'Como máximo 60 cláusulas.'));
+  end if;
+  for v_el, v_idx in select e.val, e.idx from jsonb_array_elements(p_val) with ordinality as e(val, idx) loop
+    if jsonb_typeof(v_el) <> 'object' then
+      v_errors := v_errors || jsonb_build_object(format('%s.%s', p_key, v_idx - 1), 'Cláusula no válida.');
+      continue;
+    end if;
+    v_r := rumbo.parse_obj(v_el, '{"title": "text:0:120", "body": "text:1:6000!"}'::jsonb);
+    if v_r -> 'errors' <> '{}'::jsonb then
+      for v_key, v_msg in select e.key, e.value from jsonb_each(v_r -> 'errors') as e loop
+        if v_key = 'body' and v_msg = to_jsonb('Este campo es obligatorio.'::text) then
+          v_msg := to_jsonb('Escribe el texto de la cláusula.'::text);
+        end if;
+        v_errors := v_errors || jsonb_build_object(format('%s.%s.%s', p_key, v_idx - 1, v_key), v_msg);
+      end loop;
+      continue;
+    end if;
+    v_items := v_items || jsonb_build_array(jsonb_build_object(
+      'title', coalesce(v_r -> 'values' ->> 'title', ''),
+      'body', v_r -> 'values' ->> 'body'));
+  end loop;
+  return jsonb_build_object('items', v_items, 'errors', v_errors);
+end
+$$;
+
+-- Firma manuscrita: solo datos de trazado SVG (comandos M L H V C Q Z en
+-- mayúscula o minúscula, cifras, espacios, comas, puntos y signos menos),
+-- empezando por M/m, de 1 a 20000 caracteres. Los saltos de línea y espacios
+-- repetidos se normalizan a un espacio. Devuelve {"v": trazo} o {"e": mensaje}.
+create or replace function rumbo.parse_signature(p_val jsonb)
+returns jsonb
+language plpgsql
+immutable
+set search_path = ''
+as $$
+declare
+  v_txt  text;
+begin
+  if p_val is null or jsonb_typeof(p_val) = 'null' then
+    return jsonb_build_object('e', 'Falta la firma: dibújala en el recuadro.');
+  end if;
+  if jsonb_typeof(p_val) <> 'string' then
+    return jsonb_build_object('e', 'La firma no es válida. Bórrala y vuelve a firmar.');
+  end if;
+  v_txt := btrim(regexp_replace(p_val #>> '{}', '\s+', ' ', 'g'));
+  if v_txt = '' then
+    return jsonb_build_object('e', 'Falta la firma: dibújala en el recuadro.');
+  end if;
+  if char_length(v_txt) > 20000 then
+    return jsonb_build_object('e', 'La firma es demasiado larga. Bórrala y vuelve a firmar con un trazo más sencillo.');
+  end if;
+  if v_txt !~ '^[Mm][MmLlHhVvCcQqZz0-9 ,.-]*$' or v_txt !~ '[0-9]' then
+    return jsonb_build_object('e', 'La firma no es válida. Bórrala y vuelve a firmar.');
+  end if;
+  return jsonb_build_object('v', to_jsonb(v_txt));
+end
+$$;
+
+-- Huella del contenido de un contrato: SHA-256 en hexadecimal de su forma
+-- canónica, jsonb_build_object(...)::text (orden de claves y separadores
+-- deterministas: claves por longitud y luego por bytes, ", " y ": "):
+--   {"intro": …, "place": …, "title": …, "clauses": [{"body": …, "title": …}, …],
+--    "end_date": …, "template": …, "doc_format": N, "party_a_name": …,
+--    "party_b_name": …, "effective_date": …}
+-- con las fechas como 'AAAA-MM-DD' o null y doc_format como número (sin comillas).
+-- La versión anterior, sin doc_format, solo existió en bases de pruebas locales
+-- (los contratos que se firmaron con ella allí aparecerán como no verificados).
+drop function if exists rumbo.contract_hash(text, text, text, text, text, date, date, text, jsonb);
+create or replace function rumbo.contract_hash(
+  p_title text, p_template text, p_place text, p_party_a_name text, p_party_b_name text,
+  p_effective_date date, p_end_date date, p_intro text, p_clauses jsonb, p_doc_format smallint)
+returns text
+language sql
+immutable
+set search_path = ''
+as $$
+  select encode(sha256(convert_to(jsonb_build_object(
+    'title', p_title, 'template', p_template, 'place', p_place,
+    'party_a_name', p_party_a_name, 'party_b_name', p_party_b_name,
+    'effective_date', to_char(p_effective_date::timestamp, 'YYYY-MM-DD'),
+    'end_date', to_char(p_end_date::timestamp, 'YYYY-MM-DD'),
+    'intro', p_intro, 'clauses', p_clauses, 'doc_format', p_doc_format)::text, 'UTF8')), 'hex')
+$$;
+
+-- Tallas del perfil de regalos (claves admitidas, en orden de presentación).
+create or replace function rumbo.gift_size_keys()
+returns text[]
+language sql
+immutable
+set search_path = ''
+as $$
+  select array['top', 'bottom', 'jeans', 'dress_suit', 'shoes', 'ring', 'hat', 'other']::text[]
 $$;
 
 -- -----------------------------------------------------------------------------
@@ -988,6 +1303,202 @@ begin
 end
 $$;
 
+-- Contrato con sus firmas. content_hash: en borrador se calcula al vuelo (el
+-- cliente lo devuelve al firmar); desde la primera firma es la huella guardada.
+-- integrity_ok (null en borrador): la huella guardada coincide con el contenido
+-- actual, todas las firmas llevan esa huella y las firmas cuadran con el estado.
+create or replace function rumbo.contract_json(p_contract_id bigint)
+returns jsonb
+language plpgsql
+stable
+set search_path = ''
+as $$
+declare
+  v_c       rumbo.contracts%rowtype;
+  v_hash    text;
+  v_sigs    jsonb;
+  v_n_sign  int;
+  v_n_resc  int;
+  v_n_bad   int;
+  v_ok      boolean;
+begin
+  select * into v_c from rumbo.contracts c where c.id = p_contract_id;
+  if not found then
+    return null;
+  end if;
+  v_hash := rumbo.contract_hash(v_c.title, v_c.template, v_c.place, v_c.party_a_name, v_c.party_b_name,
+                                v_c.effective_date, v_c.end_date, v_c.intro, v_c.clauses, v_c.doc_format);
+  select coalesce(jsonb_agg(jsonb_build_object(
+           'id', s.id, 'signer', s.signer, 'purpose', s.purpose, 'typed_name', s.typed_name,
+           'signature_svg', s.signature_svg, 'content_hash', s.content_hash, 'signed_at', rumbo.ts(s.signed_at))
+         order by s.signed_at, s.id), '[]'::jsonb),
+         (count(*) filter (where s.purpose = 'sign'))::int,
+         (count(*) filter (where s.purpose = 'rescind'))::int,
+         (count(*) filter (where s.content_hash is distinct from v_c.content_hash))::int
+    into v_sigs, v_n_sign, v_n_resc, v_n_bad
+    from rumbo.contract_signatures s where s.contract_id = p_contract_id;
+  if v_c.status <> 'draft' then
+    v_ok := coalesce(v_c.content_hash = v_hash and v_n_bad = 0 and case v_c.status
+              when 'signing' then v_n_sign = 1 and v_n_resc = 0
+              when 'signed' then v_n_sign = 2 and v_n_resc <= 1
+              else v_n_sign = 2 and v_n_resc = 2 end, false);
+  end if;
+  return jsonb_build_object(
+    'id', v_c.id, 'title', v_c.title, 'template', v_c.template, 'doc_format', v_c.doc_format, 'place', v_c.place,
+    'party_a_name', v_c.party_a_name, 'party_b_name', v_c.party_b_name,
+    'effective_date', to_char(v_c.effective_date, 'YYYY-MM-DD'), 'end_date', to_char(v_c.end_date, 'YYYY-MM-DD'),
+    'intro', v_c.intro, 'clauses', v_c.clauses, 'status', v_c.status,
+    'content_hash', coalesce(v_c.content_hash, v_hash), 'integrity_ok', v_ok,
+    'created_at', rumbo.ts(v_c.created_at), 'updated_at', rumbo.ts(v_c.updated_at),
+    'signed_at', rumbo.ts(v_c.signed_at), 'rescinded_at', rumbo.ts(v_c.rescinded_at),
+    'signatures', v_sigs);
+end
+$$;
+
+-- Contratos del espacio, más recientes primero.
+create or replace function rumbo.contracts_json(p_space_id bigint)
+returns jsonb
+language plpgsql
+stable
+set search_path = ''
+as $$
+begin
+  return (
+    select coalesce(jsonb_agg(rumbo.contract_json(c.id) order by c.id desc), '[]'::jsonb)
+    from rumbo.contracts c where c.space_id = p_space_id);
+end
+$$;
+
+create or replace function rumbo.event_obj(e rumbo.events)
+returns jsonb
+language sql
+stable
+set search_path = ''
+as $$
+  select jsonb_build_object(
+    'id', e.id, 'title', e.title,
+    'start_date', to_char(e.start_date, 'YYYY-MM-DD'), 'end_date', to_char(e.end_date, 'YYYY-MM-DD'),
+    'all_day', e.all_day,
+    'start_time', to_char(e.start_time, 'HH24:MI'), 'end_time', to_char(e.end_time, 'HH24:MI'),
+    'place', e.place, 'url', e.url, 'notes', e.notes, 'category', e.category, 'who', e.who,
+    'repeat', e.repeat, 'repeat_until', to_char(e.repeat_until, 'YYYY-MM-DD'),
+    'created_at', rumbo.ts(e.created_at), 'updated_at', rumbo.ts(e.updated_at))
+$$;
+
+create or replace function rumbo.event_json(p_event_id bigint)
+returns jsonb
+language plpgsql
+stable
+set search_path = ''
+as $$
+begin
+  return (select rumbo.event_obj(e) from rumbo.events e where e.id = p_event_id);
+end
+$$;
+
+-- Planes del espacio en orden cronológico (los de todo el día, primero).
+create or replace function rumbo.events_json(p_space_id bigint)
+returns jsonb
+language plpgsql
+stable
+set search_path = ''
+as $$
+begin
+  return (
+    select coalesce(jsonb_agg(rumbo.event_obj(e) order by e.start_date, e.start_time nulls first, e.id), '[]'::jsonb)
+    from rumbo.events e where e.space_id = p_space_id);
+end
+$$;
+
+-- Limitación conocida: sin cuentas, el servidor no sabe qué persona pregunta,
+-- así que reserved_by y reserved_at llegan a los dos dispositivos (también al
+-- de quien tiene la lista). Es la interfaz la que los oculta a esa persona
+-- (js/gifts-utils.js, forViewer); quien mire el tráfico de red con las
+-- herramientas del navegador puede verlos.
+create or replace function rumbo.gift_obj(g rumbo.gifts)
+returns jsonb
+language sql
+stable
+set search_path = ''
+as $$
+  select jsonb_build_object(
+    'id', g.id, 'owner', g.owner, 'name', g.name, 'category', g.category,
+    'brand', g.brand, 'store', g.store, 'size', g.size, 'color', g.color,
+    'price_cents', g.price_cents, 'url', g.url, 'notes', g.notes, 'priority', g.priority,
+    'status', g.status, 'reserved_by', g.reserved_by,
+    'reserved_at', rumbo.ts(g.reserved_at), 'received_at', rumbo.ts(g.received_at),
+    'created_at', rumbo.ts(g.created_at), 'updated_at', rumbo.ts(g.updated_at))
+$$;
+
+create or replace function rumbo.gift_json(p_gift_id bigint)
+returns jsonb
+language plpgsql
+stable
+set search_path = ''
+as $$
+begin
+  return (select rumbo.gift_obj(g) from rumbo.gifts g where g.id = p_gift_id);
+end
+$$;
+
+-- Regalos del espacio: primero la lista de A y luego la de B, por orden de alta.
+create or replace function rumbo.gifts_json(p_space_id bigint)
+returns jsonb
+language plpgsql
+stable
+set search_path = ''
+as $$
+begin
+  return (
+    select coalesce(jsonb_agg(rumbo.gift_obj(g) order by g.owner, g.id), '[]'::jsonb)
+    from rumbo.gifts g where g.space_id = p_space_id);
+end
+$$;
+
+-- Tallas con todas las claves admitidas ('' si no se ha indicado).
+create or replace function rumbo.gift_sizes_json(p_sizes jsonb)
+returns jsonb
+language sql
+immutable
+set search_path = ''
+as $$
+  select jsonb_object_agg(k.key, coalesce(p_sizes ->> k.key, ''))
+    from unnest(rumbo.gift_size_keys()) as k(key)
+$$;
+
+-- Perfil de regalos de una persona; si aún no se ha guardado, valores vacíos
+-- y updated_at null.
+create or replace function rumbo.gift_profile_json(p_space_id bigint, p_person text)
+returns jsonb
+language plpgsql
+stable
+set search_path = ''
+as $$
+declare
+  v_p  rumbo.gift_profiles%rowtype;
+begin
+  select * into v_p from rumbo.gift_profiles gp where gp.space_id = p_space_id and gp.person = p_person;
+  return jsonb_build_object(
+    'person', p_person,
+    'sizes', rumbo.gift_sizes_json(coalesce(v_p.sizes, '{}'::jsonb)),
+    'favorite_colors', coalesce(v_p.favorite_colors, ''),
+    'favorite_brands', coalesce(v_p.favorite_brands, ''),
+    'likes', coalesce(v_p.likes, ''),
+    'dislikes', coalesce(v_p.dislikes, ''),
+    'updated_at', rumbo.ts(v_p.updated_at));
+end
+$$;
+
+create or replace function rumbo.gift_profiles_json(p_space_id bigint)
+returns jsonb
+language sql
+stable
+set search_path = ''
+as $$
+  select jsonb_build_object('a', rumbo.gift_profile_json(p_space_id, 'a'),
+                            'b', rumbo.gift_profile_json(p_space_id, 'b'))
+$$;
+
 -- Estado completo del espacio (forma de GET /api/state en v1).
 create or replace function rumbo.state_json(p_space_id bigint)
 returns jsonb
@@ -1029,7 +1540,11 @@ begin
     'goals', v_goals,
     'savings', rumbo.savings_json(v_state),
     'summary', v_summary,
-    'movements', rumbo.movements_json(p_space_id, null));
+    'movements', rumbo.movements_json(p_space_id, null),
+    'contracts', rumbo.contracts_json(p_space_id),
+    'events', rumbo.events_json(p_space_id),
+    'gifts', rumbo.gifts_json(p_space_id),
+    'gift_profiles', rumbo.gift_profiles_json(p_space_id));
 end
 $$;
 
@@ -1951,6 +2466,993 @@ begin
 end
 $$;
 
+-- --- Contratos ---------------------------------------------------------------
+-- Ciclo de vida: draft (se edita) → signing (una firma; texto congelado) →
+-- signed (firmado por los dos; inmutable) → rescinded (rescisión firmada por
+-- los dos; el texto y todas las firmas se conservan).
+
+create or replace function rumbo.a_create_contract(p_space_id bigint, p jsonb)
+returns jsonb
+language plpgsql
+set search_path = ''
+as $$
+declare
+  v_p       jsonb := p;
+  v_r       jsonb;
+  v_vals    jsonb;
+  v_errors  jsonb;
+  v_cl      jsonb;
+  v_name_a  text;
+  v_name_b  text;
+  v_fmt     smallint := 1;
+  v_count   int;
+  v_id      bigint;
+begin
+  -- Sin nombres (o null): se toman los del espacio en este momento.
+  if jsonb_typeof(v_p -> 'party_a_name') = 'null' then
+    v_p := v_p - 'party_a_name';
+  end if;
+  if jsonb_typeof(v_p -> 'party_b_name') = 'null' then
+    v_p := v_p - 'party_b_name';
+  end if;
+  v_r := rumbo.parse_obj(v_p, '{
+           "title": "text:1:120!", "template": "key?:1:30", "place": "text:0:120",
+           "party_a_name": "text:1:80", "party_b_name": "text:1:80",
+           "effective_date": "date?", "end_date": "date?", "intro": "text:0:6000"}'::jsonb);
+  v_vals := v_r -> 'values';
+  v_errors := v_r -> 'errors';
+  v_cl := rumbo.parse_clauses(v_p -> 'clauses', 'clauses');
+  v_errors := v_errors || (v_cl -> 'errors');
+  if (v_vals ->> 'end_date')::date < (v_vals ->> 'effective_date')::date then
+    v_errors := v_errors || jsonb_build_object('end_date',
+                  'La fecha de fin no puede ser anterior a la de entrada en vigor.');
+  end if;
+  -- doc_format (opcional): versión de las fórmulas del documento con la que
+  -- trabaja la app que lo crea (entero de 1 a 999; sin indicar o null → 1, la
+  -- de las apps anteriores al campo). Después no se edita.
+  if coalesce(jsonb_typeof(v_p -> 'doc_format'), 'null') <> 'null' then
+    if jsonb_typeof(v_p -> 'doc_format') = 'number' and (v_p ->> 'doc_format') ~ '^[1-9][0-9]{0,2}$' then
+      v_fmt := (v_p ->> 'doc_format')::smallint;
+    else
+      v_errors := v_errors || jsonb_build_object('doc_format', 'Valor no válido.');
+    end if;
+  end if;
+  perform rumbo.require_valid(v_errors);
+
+  -- Cuota (no es un error de un campo): los firmados no se pueden borrar, así
+  -- que el mensaje solo propone borrar borradores si los hay.
+  select count(*)::int into v_count from rumbo.contracts c where c.space_id = p_space_id;
+  if v_count >= 200 then
+    perform rumbo.fail('limit_reached',
+      case when exists (select 1 from rumbo.contracts c where c.space_id = p_space_id and c.status = 'draft')
+           then 'Habéis llegado al máximo de 200 contratos. Borrad algún borrador que ya no necesitéis para crear otro.'
+           else 'Habéis llegado al máximo de 200 contratos. Los firmados se conservan como constancia y no se '
+                || 'pueden borrar.' end,
+      null, jsonb_build_object('max_contracts', 200));
+  end if;
+
+  select coalesce(v_vals ->> 'party_a_name', nullif(btrim(s.name_a), ''), 'Persona A'),
+         coalesce(v_vals ->> 'party_b_name', nullif(btrim(s.name_b), ''), 'Persona B')
+    into v_name_a, v_name_b
+    from rumbo.spaces s where s.id = p_space_id;
+
+  insert into rumbo.contracts (space_id, title, template, doc_format, place, party_a_name, party_b_name,
+                               effective_date, end_date, intro, clauses)
+  values (p_space_id, v_vals ->> 'title', coalesce(v_vals ->> 'template', 'custom'), v_fmt,
+          coalesce(v_vals ->> 'place', ''), v_name_a, v_name_b,
+          (v_vals ->> 'effective_date')::date, (v_vals ->> 'end_date')::date,
+          coalesce(v_vals ->> 'intro', ''), v_cl -> 'items')
+  returning id into v_id;
+  return jsonb_build_object('contract', rumbo.contract_json(v_id));
+end
+$$;
+
+create or replace function rumbo.a_update_contract(p_space_id bigint, p jsonb)
+returns jsonb
+language plpgsql
+set search_path = ''
+as $$
+declare
+  v_r       jsonb := rumbo.parse_obj(p, '{"id": "id!"}'::jsonb);
+  v_id      bigint;
+  v_status  text;
+  v_cur     jsonb;
+  v_eff     date;
+  v_end     date;
+  v_cl      jsonb;
+  v_cas     jsonb;
+  v_upd     jsonb;
+begin
+  perform rumbo.require_valid(v_r -> 'errors');
+  v_id := (v_r -> 'values' ->> 'id')::bigint;
+  select c.status,
+         jsonb_build_object(
+           'title', c.title, 'template', c.template, 'place', c.place,
+           'party_a_name', c.party_a_name, 'party_b_name', c.party_b_name,
+           'effective_date', to_char(c.effective_date, 'YYYY-MM-DD'),
+           'end_date', to_char(c.end_date, 'YYYY-MM-DD'),
+           'intro', c.intro, 'clauses', c.clauses),
+         c.effective_date, c.end_date
+    into v_status, v_cur, v_eff, v_end
+    from rumbo.contracts c where c.id = v_id and c.space_id = p_space_id;
+  if not found then
+    perform rumbo.fail('not_found', 'Este contrato ya no existe.');
+  end if;
+  if v_status <> 'draft' then
+    perform rumbo.fail('contract_locked',
+      case v_status
+        when 'signing' then 'Este contrato ya tiene una firma y su texto no se puede cambiar. '
+                            || 'Para editarlo, primero hay que retirar esa firma.'
+        when 'signed' then 'Este contrato ya está firmado por los dos y no se puede modificar.'
+        else 'Este contrato está rescindido y no se puede modificar.' end,
+      null, jsonb_build_object('status', v_status), rumbo.contract_json(v_id));
+  end if;
+  -- Errores detallados por cláusula («clauses.2.body») antes del compare-and-set.
+  if jsonb_typeof(p -> 'changes') = 'object' and (p -> 'changes') ? 'clauses' then
+    v_cl := rumbo.parse_clauses(p -> 'changes' -> 'clauses', 'clauses');
+    perform rumbo.require_valid(v_cl -> 'errors');
+  end if;
+  -- Las cláusulas se comparan como un todo.
+  v_cas := rumbo.cas(p, v_cur, '{
+      "title": "text:1:120", "template": "key:1:30", "place": "text:0:120",
+      "party_a_name": "text:1:80", "party_b_name": "text:1:80",
+      "effective_date": "date?", "end_date": "date?", "intro": "text:0:6000",
+      "clauses": "clauses"}'::jsonb);
+  if v_cas -> 'conflicts' <> '{}'::jsonb then
+    perform rumbo.fail('conflict', rumbo.conflict_message(), v_cas -> 'conflicts', null, rumbo.contract_json(v_id));
+  end if;
+  v_upd := v_cas -> 'updates';
+  if v_upd ? 'effective_date' then
+    v_eff := (v_upd ->> 'effective_date')::date;
+  end if;
+  if v_upd ? 'end_date' then
+    v_end := (v_upd ->> 'end_date')::date;
+  end if;
+  if v_end < v_eff then
+    perform rumbo.require_valid(jsonb_build_object('end_date',
+      'La fecha de fin no puede ser anterior a la de entrada en vigor.'));
+  end if;
+  if v_upd <> '{}'::jsonb then
+    update rumbo.contracts c set
+      title = case when v_upd ? 'title' then v_upd ->> 'title' else c.title end,
+      template = case when v_upd ? 'template' then v_upd ->> 'template' else c.template end,
+      place = case when v_upd ? 'place' then v_upd ->> 'place' else c.place end,
+      party_a_name = case when v_upd ? 'party_a_name' then v_upd ->> 'party_a_name' else c.party_a_name end,
+      party_b_name = case when v_upd ? 'party_b_name' then v_upd ->> 'party_b_name' else c.party_b_name end,
+      effective_date = case when v_upd ? 'effective_date' then (v_upd ->> 'effective_date')::date
+                            else c.effective_date end,
+      end_date = case when v_upd ? 'end_date' then (v_upd ->> 'end_date')::date else c.end_date end,
+      intro = case when v_upd ? 'intro' then v_upd ->> 'intro' else c.intro end,
+      clauses = case when v_upd ? 'clauses' then v_upd -> 'clauses' else c.clauses end,
+      updated_at = now()
+    where c.id = v_id;
+  end if;
+  return jsonb_build_object('contract', rumbo.contract_json(v_id));
+end
+$$;
+
+create or replace function rumbo.a_delete_contract(p_space_id bigint, p jsonb)
+returns jsonb
+language plpgsql
+set search_path = ''
+as $$
+declare
+  v_r       jsonb := rumbo.parse_obj(p, '{"id": "id!"}'::jsonb);
+  v_id      bigint;
+  v_status  text;
+begin
+  perform rumbo.require_valid(v_r -> 'errors');
+  v_id := (v_r -> 'values' ->> 'id')::bigint;
+  select c.status into v_status from rumbo.contracts c where c.id = v_id and c.space_id = p_space_id;
+  if not found then
+    perform rumbo.fail('not_found', 'Este contrato ya no existe.');
+  end if;
+  if v_status <> 'draft' or exists (select 1 from rumbo.contract_signatures s where s.contract_id = v_id) then
+    perform rumbo.fail('contract_locked',
+      case v_status
+        when 'signing' then 'Este contrato ya tiene una firma. Para eliminarlo, primero hay que retirarla.'
+        when 'signed' then 'Un contrato firmado no se puede eliminar: queda como constancia. '
+                           || 'Si queréis dejarlo sin efecto, firmad los dos su rescisión.'
+        when 'rescinded' then 'Un contrato rescindido se conserva como constancia y no se puede eliminar.'
+        else 'Este contrato tiene firmas y no se puede eliminar.' end,
+      null, jsonb_build_object('status', v_status), rumbo.contract_json(v_id));
+  end if;
+  delete from rumbo.contracts c where c.id = v_id;
+  return jsonb_build_object('deleted_contract_id', v_id);
+end
+$$;
+
+-- Firma el texto que la persona ha leído: content_hash debe coincidir con la
+-- huella actual (si otro dispositivo cambió el borrador → conflict).
+create or replace function rumbo.a_sign_contract(p_space_id bigint, p jsonb)
+returns jsonb
+language plpgsql
+set search_path = ''
+as $$
+declare
+  v_r       jsonb := rumbo.parse_obj(p, '{
+                 "id": "id!", "signer": "enum:a|b!", "typed_name": "text:1:80!",
+                 "content_hash": "text:1:200!"}'::jsonb);
+  v_vals    jsonb := v_r -> 'values';
+  v_errors  jsonb := v_r -> 'errors';
+  v_svg     jsonb := rumbo.parse_signature(p -> 'signature_svg');
+  v_id      bigint;
+  v_signer  text;
+  v_c       rumbo.contracts%rowtype;
+  v_name    text;
+  v_hash    text;
+begin
+  if v_svg ? 'e' then
+    v_errors := v_errors || jsonb_build_object('signature_svg', v_svg -> 'e');
+  end if;
+  if v_vals ? 'content_hash' and (v_vals ->> 'content_hash') !~ '^[0-9a-f]{64}$' then
+    v_errors := v_errors || jsonb_build_object('content_hash', 'Huella del contenido no válida.');
+  end if;
+  perform rumbo.require_valid(v_errors);
+  v_id := (v_vals ->> 'id')::bigint;
+  v_signer := v_vals ->> 'signer';
+  select * into v_c from rumbo.contracts c where c.id = v_id and c.space_id = p_space_id;
+  if not found then
+    perform rumbo.fail('not_found', 'Este contrato ya no existe.');
+  end if;
+  v_name := case when v_signer = 'a' then v_c.party_a_name else v_c.party_b_name end;
+  if v_c.status in ('signed', 'rescinded') then
+    perform rumbo.fail('contract_locked',
+      case when v_c.status = 'signed' then 'Este contrato ya está firmado por los dos.'
+           else 'Este contrato está rescindido y ya no se puede firmar.' end,
+      null, jsonb_build_object('status', v_c.status), rumbo.contract_json(v_id));
+  end if;
+  if exists (select 1 from rumbo.contract_signatures s
+              where s.contract_id = v_id and s.signer = v_signer and s.purpose = 'sign') then
+    perform rumbo.fail('already_signed', format('%s ya ha firmado este contrato.', v_name), null,
+                      jsonb_build_object('signer', v_signer, 'purpose', 'sign'), rumbo.contract_json(v_id));
+  end if;
+  v_hash := coalesce(v_c.content_hash,
+                     rumbo.contract_hash(v_c.title, v_c.template, v_c.place, v_c.party_a_name, v_c.party_b_name,
+                                         v_c.effective_date, v_c.end_date, v_c.intro, v_c.clauses, v_c.doc_format));
+  if v_hash <> v_vals ->> 'content_hash' then
+    perform rumbo.fail('conflict',
+      'El texto del contrato ha cambiado desde que lo abriste. Léelo de nuevo antes de firmar.',
+      jsonb_build_object('content_hash', 'El texto del contrato ha cambiado.'),
+      jsonb_build_object('reason', 'content_changed', 'content_hash', v_hash),
+      rumbo.contract_json(v_id));
+  end if;
+  if v_c.status = 'draft' then
+    -- Primera firma: el texto queda congelado con su huella.
+    update rumbo.contracts c set status = 'signing', content_hash = v_hash, updated_at = now() where c.id = v_id;
+  end if;
+  insert into rumbo.contract_signatures (contract_id, signer, purpose, typed_name, signature_svg, content_hash)
+  values (v_id, v_signer, 'sign', v_vals ->> 'typed_name', v_svg ->> 'v', v_hash);
+  if (select count(*) from rumbo.contract_signatures s where s.contract_id = v_id and s.purpose = 'sign') = 2 then
+    update rumbo.contracts c set status = 'signed', signed_at = now(), updated_at = now() where c.id = v_id;
+  elsif v_c.status <> 'draft' then
+    update rumbo.contracts c set updated_at = now() where c.id = v_id;
+  end if;
+  return jsonb_build_object('contract', rumbo.contract_json(v_id));
+end
+$$;
+
+-- Retira la firma de una persona mientras falta la otra. Sin firmas, el
+-- contrato vuelve a borrador y se puede editar de nuevo.
+create or replace function rumbo.a_withdraw_signature(p_space_id bigint, p jsonb)
+returns jsonb
+language plpgsql
+set search_path = ''
+as $$
+declare
+  v_r       jsonb := rumbo.parse_obj(p, '{"id": "id!", "signer": "enum:a|b!"}'::jsonb);
+  v_id      bigint;
+  v_signer  text;
+  v_c       rumbo.contracts%rowtype;
+  v_name    text;
+  v_left    int;
+begin
+  perform rumbo.require_valid(v_r -> 'errors');
+  v_id := (v_r -> 'values' ->> 'id')::bigint;
+  v_signer := v_r -> 'values' ->> 'signer';
+  select * into v_c from rumbo.contracts c where c.id = v_id and c.space_id = p_space_id;
+  if not found then
+    perform rumbo.fail('not_found', 'Este contrato ya no existe.');
+  end if;
+  v_name := case when v_signer = 'a' then v_c.party_a_name else v_c.party_b_name end;
+  if v_c.status in ('signed', 'rescinded') then
+    perform rumbo.fail('contract_locked',
+      case when v_c.status = 'signed'
+           then 'El contrato ya está firmado por los dos: las firmas no se pueden retirar. '
+                || 'Si queréis dejarlo sin efecto, firmad los dos su rescisión.'
+           else 'Este contrato está rescindido: sus firmas se conservan como constancia.' end,
+      null, jsonb_build_object('status', v_c.status), rumbo.contract_json(v_id));
+  end if;
+  delete from rumbo.contract_signatures s where s.contract_id = v_id and s.signer = v_signer and s.purpose = 'sign';
+  if not found then
+    perform rumbo.fail('not_signed', format('%s no ha firmado este contrato.', v_name), null,
+                      jsonb_build_object('signer', v_signer, 'purpose', 'sign'), rumbo.contract_json(v_id));
+  end if;
+  select count(*)::int into v_left from rumbo.contract_signatures s where s.contract_id = v_id and s.purpose = 'sign';
+  update rumbo.contracts c set
+    status = case when v_left = 0 then 'draft' else c.status end,
+    content_hash = case when v_left = 0 then null else c.content_hash end,
+    updated_at = now()
+  where c.id = v_id;
+  return jsonb_build_object('contract', rumbo.contract_json(v_id));
+end
+$$;
+
+-- Firma de la rescisión de un contrato firmado. Con las dos firmas queda
+-- rescindido; el texto y todas las firmas se conservan.
+create or replace function rumbo.a_sign_rescission(p_space_id bigint, p jsonb)
+returns jsonb
+language plpgsql
+set search_path = ''
+as $$
+declare
+  v_r       jsonb := rumbo.parse_obj(p, '{"id": "id!", "signer": "enum:a|b!", "typed_name": "text:1:80!"}'::jsonb);
+  v_vals    jsonb := v_r -> 'values';
+  v_errors  jsonb := v_r -> 'errors';
+  v_svg     jsonb := rumbo.parse_signature(p -> 'signature_svg');
+  v_id      bigint;
+  v_signer  text;
+  v_c       rumbo.contracts%rowtype;
+  v_name    text;
+begin
+  if v_svg ? 'e' then
+    v_errors := v_errors || jsonb_build_object('signature_svg', v_svg -> 'e');
+  end if;
+  perform rumbo.require_valid(v_errors);
+  v_id := (v_vals ->> 'id')::bigint;
+  v_signer := v_vals ->> 'signer';
+  select * into v_c from rumbo.contracts c where c.id = v_id and c.space_id = p_space_id;
+  if not found then
+    perform rumbo.fail('not_found', 'Este contrato ya no existe.');
+  end if;
+  v_name := case when v_signer = 'a' then v_c.party_a_name else v_c.party_b_name end;
+  if v_c.status = 'rescinded' then
+    perform rumbo.fail('contract_locked', 'Este contrato ya está rescindido.', null,
+                      jsonb_build_object('status', v_c.status), rumbo.contract_json(v_id));
+  end if;
+  if v_c.status <> 'signed' then
+    perform rumbo.fail('contract_not_signed', 'Solo se puede rescindir un contrato que ya esté firmado por los dos.',
+                      null, jsonb_build_object('status', v_c.status), rumbo.contract_json(v_id));
+  end if;
+  if exists (select 1 from rumbo.contract_signatures s
+              where s.contract_id = v_id and s.signer = v_signer and s.purpose = 'rescind') then
+    perform rumbo.fail('already_signed', format('%s ya ha firmado la rescisión de este contrato.', v_name), null,
+                      jsonb_build_object('signer', v_signer, 'purpose', 'rescind'), rumbo.contract_json(v_id));
+  end if;
+  insert into rumbo.contract_signatures (contract_id, signer, purpose, typed_name, signature_svg, content_hash)
+  values (v_id, v_signer, 'rescind', v_vals ->> 'typed_name', v_svg ->> 'v', v_c.content_hash);
+  if (select count(*) from rumbo.contract_signatures s where s.contract_id = v_id and s.purpose = 'rescind') = 2 then
+    update rumbo.contracts c set status = 'rescinded', rescinded_at = now(), updated_at = now() where c.id = v_id;
+  else
+    update rumbo.contracts c set updated_at = now() where c.id = v_id;
+  end if;
+  return jsonb_build_object('contract', rumbo.contract_json(v_id));
+end
+$$;
+
+create or replace function rumbo.a_withdraw_rescission(p_space_id bigint, p jsonb)
+returns jsonb
+language plpgsql
+set search_path = ''
+as $$
+declare
+  v_r       jsonb := rumbo.parse_obj(p, '{"id": "id!", "signer": "enum:a|b!"}'::jsonb);
+  v_id      bigint;
+  v_signer  text;
+  v_c       rumbo.contracts%rowtype;
+  v_name    text;
+begin
+  perform rumbo.require_valid(v_r -> 'errors');
+  v_id := (v_r -> 'values' ->> 'id')::bigint;
+  v_signer := v_r -> 'values' ->> 'signer';
+  select * into v_c from rumbo.contracts c where c.id = v_id and c.space_id = p_space_id;
+  if not found then
+    perform rumbo.fail('not_found', 'Este contrato ya no existe.');
+  end if;
+  v_name := case when v_signer = 'a' then v_c.party_a_name else v_c.party_b_name end;
+  if v_c.status = 'rescinded' then
+    perform rumbo.fail('contract_locked', 'La rescisión ya está firmada por los dos y no se puede retirar.', null,
+                      jsonb_build_object('status', v_c.status), rumbo.contract_json(v_id));
+  end if;
+  delete from rumbo.contract_signatures s
+   where s.contract_id = v_id and s.signer = v_signer and s.purpose = 'rescind';
+  if not found then
+    perform rumbo.fail('not_signed', format('%s no ha firmado la rescisión de este contrato.', v_name), null,
+                      jsonb_build_object('signer', v_signer, 'purpose', 'rescind'), rumbo.contract_json(v_id));
+  end if;
+  update rumbo.contracts c set updated_at = now() where c.id = v_id;
+  return jsonb_build_object('contract', rumbo.contract_json(v_id));
+end
+$$;
+
+-- Defensa en profundidad: aunque algún código se saltara las acciones, el texto
+-- de un contrato con firmas no puede cambiar, un contrato firmado o rescindido
+-- no se puede borrar y sus firmas tampoco. La única excepción es el borrado en
+-- cascada al eliminar el espacio completo (por ejemplo, la purga de
+-- demostraciones caducadas): entonces la fila del espacio ya no existe.
+create or replace function rumbo.tg_contracts_guard()
+returns trigger
+language plpgsql
+set search_path = ''
+as $$
+begin
+  if tg_op = 'DELETE' then
+    if old.status <> 'draft' and exists (select 1 from rumbo.spaces s where s.id = old.space_id) then
+      perform rumbo.fail('contract_locked', 'Un contrato con firmas no se puede eliminar.');
+    end if;
+    return old;
+  end if;
+
+  if new.id is distinct from old.id or new.space_id is distinct from old.space_id
+     or new.created_at is distinct from old.created_at then
+    perform rumbo.fail('contract_locked', 'Estos datos del contrato no se pueden cambiar.');
+  end if;
+  -- Desde la primera firma el texto queda congelado.
+  if old.status <> 'draft'
+     and (new.title, new.template, new.place, new.party_a_name, new.party_b_name, new.effective_date,
+          new.end_date, new.intro, new.clauses, new.doc_format)
+         is distinct from
+         (old.title, old.template, old.place, old.party_a_name, old.party_b_name, old.effective_date,
+          old.end_date, old.intro, old.clauses, old.doc_format) then
+    perform rumbo.fail('contract_locked', 'El texto de un contrato con firmas no se puede modificar.');
+  end if;
+  if new.status is distinct from old.status
+     and not ((old.status = 'draft' and new.status = 'signing')
+              or (old.status = 'signing' and new.status in ('draft', 'signed'))
+              or (old.status = 'signed' and new.status = 'rescinded')) then
+    perform rumbo.fail('contract_locked', 'Este cambio de estado del contrato no está permitido.');
+  end if;
+  if old.status in ('signed', 'rescinded')
+     and (new.content_hash is distinct from old.content_hash or new.signed_at is distinct from old.signed_at) then
+    perform rumbo.fail('contract_locked', 'Un contrato firmado no se puede modificar.');
+  end if;
+  if old.status = 'rescinded' and new.rescinded_at is distinct from old.rescinded_at then
+    perform rumbo.fail('contract_locked', 'Un contrato rescindido no se puede modificar.');
+  end if;
+  if old.status = 'signing' and new.status = 'signing' and new.content_hash is distinct from old.content_hash then
+    perform rumbo.fail('contract_locked', 'La huella de un contrato con firmas no se puede cambiar.');
+  end if;
+  -- Al congelarse, la huella guardada tiene que corresponder al contenido.
+  if old.status = 'draft' and new.status = 'signing'
+     and new.content_hash is distinct from rumbo.contract_hash(new.title, new.template, new.place,
+           new.party_a_name, new.party_b_name, new.effective_date, new.end_date, new.intro, new.clauses,
+           new.doc_format) then
+    perform rumbo.fail('contract_locked', 'La huella no corresponde al contenido del contrato.');
+  end if;
+  if old.status = 'signing' and new.status = 'draft'
+     and exists (select 1 from rumbo.contract_signatures s where s.contract_id = new.id) then
+    perform rumbo.fail('contract_locked', 'El contrato aún tiene firmas.');
+  end if;
+  if new.status = 'signed' and old.status <> 'signed'
+     and (select count(*) from rumbo.contract_signatures s
+           where s.contract_id = new.id and s.purpose = 'sign' and s.content_hash = new.content_hash) <> 2 then
+    perform rumbo.fail('contract_locked', 'Faltan firmas para dar el contrato por firmado.');
+  end if;
+  if new.status = 'rescinded' and old.status <> 'rescinded'
+     and (select count(*) from rumbo.contract_signatures s
+           where s.contract_id = new.id and s.purpose = 'rescind' and s.content_hash = new.content_hash) <> 2 then
+    perform rumbo.fail('contract_locked', 'Faltan firmas para dar el contrato por rescindido.');
+  end if;
+  return new;
+end
+$$;
+
+create or replace trigger contracts_guard
+  before update or delete on rumbo.contracts
+  for each row execute function rumbo.tg_contracts_guard();
+
+create or replace function rumbo.tg_contract_signatures_guard()
+returns trigger
+language plpgsql
+set search_path = ''
+as $$
+declare
+  v_status  text;
+  v_hash    text;
+begin
+  if tg_op = 'UPDATE' then
+    perform rumbo.fail('contract_locked', 'Las firmas no se pueden modificar.');
+  end if;
+  if tg_op = 'INSERT' then
+    -- Una firma solo se añade sobre el texto congelado y con su misma huella.
+    select c.status, c.content_hash into v_status, v_hash from rumbo.contracts c where c.id = new.contract_id;
+    if (new.purpose = 'sign' and v_status is distinct from 'signing')
+       or (new.purpose = 'rescind' and v_status is distinct from 'signed')
+       or new.content_hash is distinct from v_hash then
+      perform rumbo.fail('contract_locked', 'Esta firma no corresponde al estado del contrato.');
+    end if;
+    return new;
+  end if;
+  -- DELETE. Si el contrato ya no existe es un borrado en cascada: se permite.
+  select c.status into v_status from rumbo.contracts c where c.id = old.contract_id;
+  if v_status = 'rescinded' or (v_status = 'signed' and old.purpose = 'sign') then
+    perform rumbo.fail('contract_locked', 'Las firmas de un contrato firmado no se pueden borrar.');
+  end if;
+  return old;
+end
+$$;
+
+create or replace trigger contract_signatures_guard
+  before insert or update or delete on rumbo.contract_signatures
+  for each row execute function rumbo.tg_contract_signatures_guard();
+
+-- TRUNCATE no pasa por los disparadores de fila: se bloquea si hay contratos
+-- con firmas.
+create or replace function rumbo.tg_contracts_no_truncate()
+returns trigger
+language plpgsql
+set search_path = ''
+as $$
+begin
+  if exists (select 1 from rumbo.contracts c where c.status <> 'draft') then
+    perform rumbo.fail('contract_locked', 'Hay contratos con firmas: no se pueden borrar en bloque.');
+  end if;
+  return null;
+end
+$$;
+
+create or replace trigger contracts_no_truncate
+  before truncate on rumbo.contracts
+  for each statement execute function rumbo.tg_contracts_no_truncate();
+
+create or replace trigger contract_signatures_no_truncate
+  before truncate on rumbo.contract_signatures
+  for each statement execute function rumbo.tg_contracts_no_truncate();
+
+-- --- Planes (calendario compartido) ------------------------------------------
+
+-- Reglas que relacionan varios campos de un plan. Devuelve {campo: mensaje}.
+create or replace function rumbo.event_errors(
+  p_start_date date, p_end_date date, p_all_day boolean, p_start_time time, p_end_time time,
+  p_repeat text, p_repeat_until date)
+returns jsonb
+language plpgsql
+immutable
+set search_path = ''
+as $$
+declare
+  v_errors  jsonb := '{}'::jsonb;
+  v_repeat  text := coalesce(p_repeat, 'none');
+begin
+  if p_start_date is not null and p_end_date is not null then
+    if p_end_date < p_start_date then
+      v_errors := v_errors || jsonb_build_object('end_date', 'La fecha de fin no puede ser anterior a la de inicio.');
+    elsif p_end_date - p_start_date >
+          (case v_repeat when 'weekly' then 6 when 'monthly' then 27 when 'yearly' then 364 else 365 end) then
+      v_errors := v_errors || jsonb_build_object('end_date', case v_repeat
+        when 'weekly' then 'Un plan que se repite cada semana puede durar como máximo 7 días.'
+        when 'monthly' then 'Un plan que se repite cada mes puede durar como máximo 28 días.'
+        when 'yearly' then 'Un plan que se repite cada año puede durar como máximo 365 días.'
+        else 'Un plan puede durar como máximo 366 días.' end);
+    end if;
+  end if;
+  if coalesce(p_all_day, false) then
+    if p_start_time is not null then
+      v_errors := v_errors || jsonb_build_object('start_time', 'Un plan de todo el día no lleva hora.');
+    end if;
+    if p_end_time is not null then
+      v_errors := v_errors || jsonb_build_object('end_time', 'Un plan de todo el día no lleva hora.');
+    end if;
+  elsif p_start_time is null then
+    v_errors := v_errors || jsonb_build_object('start_time', 'Indica la hora de inicio o marca «Todo el día».');
+  elsif p_end_time is not null and (p_end_date is null or p_end_date = p_start_date)
+        and p_end_time <= p_start_time then
+    v_errors := v_errors || jsonb_build_object('end_time',
+                  'La hora de fin debe ser posterior a la de inicio (si termina otro día, indica la fecha de fin).');
+  end if;
+  if p_repeat_until is not null then
+    if v_repeat = 'none' then
+      v_errors := v_errors || jsonb_build_object('repeat_until', 'Solo se indica si el plan se repite.');
+    elsif p_start_date is not null and p_repeat_until < p_start_date then
+      v_errors := v_errors || jsonb_build_object('repeat_until',
+                    'La repetición no puede terminar antes de la fecha del plan.');
+    end if;
+  end if;
+  return v_errors;
+end
+$$;
+
+create or replace function rumbo.a_create_event(p_space_id bigint, p jsonb)
+returns jsonb
+language plpgsql
+set search_path = ''
+as $$
+declare
+  v_r        jsonb := rumbo.parse_obj(p, '{
+                  "title": "text:1:120!", "start_date": "date!", "end_date": "date?", "all_day": "bool",
+                  "start_time": "time?", "end_time": "time?", "place": "text:0:200", "url": "url:2000",
+                  "notes": "text:0:2000",
+                  "category": "enum:plan|date|trip|family|friends|work|health|home|birthday|other",
+                  "who": "enum:both|a|b", "repeat": "enum:none|weekly|monthly|yearly",
+                  "repeat_until": "date?"}'::jsonb);
+  v_vals     jsonb := v_r -> 'values';
+  v_all_day  boolean := coalesce((v_vals ->> 'all_day')::boolean, false);
+  v_repeat   text := coalesce(v_vals ->> 'repeat', 'none');
+  v_errors   jsonb;
+  v_count    int;
+  v_id       bigint;
+begin
+  -- Los errores de formato de un campo prevalecen sobre las reglas combinadas.
+  v_errors := rumbo.event_errors((v_vals ->> 'start_date')::date, (v_vals ->> 'end_date')::date, v_all_day,
+                                 (v_vals ->> 'start_time')::time, (v_vals ->> 'end_time')::time,
+                                 v_repeat, (v_vals ->> 'repeat_until')::date)
+              || (v_r -> 'errors');
+  perform rumbo.require_valid(v_errors);
+  -- Cuota del espacio (no es un error de un campo). Los planes pasados se
+  -- conservan (el calendario permite volver a meses anteriores), así que el
+  -- máximo deja margen para muchos años de uso y sigue acotando lo que ocupa el
+  -- estado que se descarga.
+  select count(*)::int into v_count from rumbo.events e where e.space_id = p_space_id;
+  if v_count >= 5000 then
+    perform rumbo.fail('limit_reached',
+      'Habéis llegado al máximo de 5000 planes. Borrad algunos antiguos para añadir más.',
+      null, jsonb_build_object('max_events', 5000));
+  end if;
+  insert into rumbo.events (space_id, title, start_date, end_date, all_day, start_time, end_time,
+                            place, url, notes, category, who, repeat, repeat_until)
+  values (p_space_id, v_vals ->> 'title', (v_vals ->> 'start_date')::date, (v_vals ->> 'end_date')::date,
+          v_all_day, (v_vals ->> 'start_time')::time, (v_vals ->> 'end_time')::time,
+          coalesce(v_vals ->> 'place', ''), coalesce(v_vals ->> 'url', ''), coalesce(v_vals ->> 'notes', ''),
+          coalesce(v_vals ->> 'category', 'plan'), coalesce(v_vals ->> 'who', 'both'),
+          v_repeat, (v_vals ->> 'repeat_until')::date)
+  returning id into v_id;
+  return jsonb_build_object('event', rumbo.event_json(v_id));
+end
+$$;
+
+create or replace function rumbo.a_update_event(p_space_id bigint, p jsonb)
+returns jsonb
+language plpgsql
+set search_path = ''
+as $$
+declare
+  v_r    jsonb := rumbo.parse_obj(p, '{"id": "id!"}'::jsonb);
+  v_id   bigint;
+  v_cur  jsonb;
+  v_cas  jsonb;
+  v_upd  jsonb;
+  v_new  jsonb;
+begin
+  perform rumbo.require_valid(v_r -> 'errors');
+  v_id := (v_r -> 'values' ->> 'id')::bigint;
+  select rumbo.event_obj(e) into v_cur from rumbo.events e where e.id = v_id and e.space_id = p_space_id;
+  if not found then
+    perform rumbo.fail('not_found', 'Este plan ya no existe.');
+  end if;
+  v_cas := rumbo.cas(p, v_cur, '{
+      "title": "text:1:120", "start_date": "date", "end_date": "date?", "all_day": "bool",
+      "start_time": "time?", "end_time": "time?", "place": "text:0:200", "url": "url:2000",
+      "notes": "text:0:2000",
+      "category": "enum:plan|date|trip|family|friends|work|health|home|birthday|other",
+      "who": "enum:both|a|b", "repeat": "enum:none|weekly|monthly|yearly", "repeat_until": "date?"}'::jsonb);
+  if v_cas -> 'conflicts' <> '{}'::jsonb then
+    perform rumbo.fail('conflict', rumbo.conflict_message(), v_cas -> 'conflicts', null, rumbo.event_json(v_id));
+  end if;
+  v_upd := v_cas -> 'updates';
+  -- Las reglas combinadas se comprueban sobre el resultado final.
+  v_new := v_cur || v_upd;
+  perform rumbo.require_valid(rumbo.event_errors(
+    (v_new ->> 'start_date')::date, (v_new ->> 'end_date')::date, (v_new ->> 'all_day')::boolean,
+    (v_new ->> 'start_time')::time, (v_new ->> 'end_time')::time, v_new ->> 'repeat',
+    (v_new ->> 'repeat_until')::date));
+  if v_upd <> '{}'::jsonb then
+    update rumbo.events e set
+      title = case when v_upd ? 'title' then v_upd ->> 'title' else e.title end,
+      start_date = case when v_upd ? 'start_date' then (v_upd ->> 'start_date')::date else e.start_date end,
+      end_date = case when v_upd ? 'end_date' then (v_upd ->> 'end_date')::date else e.end_date end,
+      all_day = case when v_upd ? 'all_day' then (v_upd ->> 'all_day')::boolean else e.all_day end,
+      start_time = case when v_upd ? 'start_time' then (v_upd ->> 'start_time')::time else e.start_time end,
+      end_time = case when v_upd ? 'end_time' then (v_upd ->> 'end_time')::time else e.end_time end,
+      place = case when v_upd ? 'place' then v_upd ->> 'place' else e.place end,
+      url = case when v_upd ? 'url' then v_upd ->> 'url' else e.url end,
+      notes = case when v_upd ? 'notes' then v_upd ->> 'notes' else e.notes end,
+      category = case when v_upd ? 'category' then v_upd ->> 'category' else e.category end,
+      who = case when v_upd ? 'who' then v_upd ->> 'who' else e.who end,
+      repeat = case when v_upd ? 'repeat' then v_upd ->> 'repeat' else e.repeat end,
+      repeat_until = case when v_upd ? 'repeat_until' then (v_upd ->> 'repeat_until')::date else e.repeat_until end,
+      updated_at = now()
+    where e.id = v_id;
+  end if;
+  return jsonb_build_object('event', rumbo.event_json(v_id));
+end
+$$;
+
+create or replace function rumbo.a_delete_event(p_space_id bigint, p jsonb)
+returns jsonb
+language plpgsql
+set search_path = ''
+as $$
+declare
+  v_r   jsonb := rumbo.parse_obj(p, '{"id": "id!"}'::jsonb);
+  v_id  bigint;
+begin
+  perform rumbo.require_valid(v_r -> 'errors');
+  v_id := (v_r -> 'values' ->> 'id')::bigint;
+  delete from rumbo.events e where e.id = v_id and e.space_id = p_space_id;
+  if not found then
+    perform rumbo.fail('not_found', 'Este plan ya no existe.');
+  end if;
+  return jsonb_build_object('deleted_event_id', v_id);
+end
+$$;
+
+-- --- Regalos -----------------------------------------------------------------
+
+create or replace function rumbo.a_create_gift(p_space_id bigint, p jsonb)
+returns jsonb
+language plpgsql
+set search_path = ''
+as $$
+declare
+  v_r      jsonb := rumbo.parse_obj(p, '{
+                "owner": "enum:a|b!", "name": "text:1:120!",
+                "category": "enum:clothing|shoes|accessories|jewelry|beauty|tech|books|home|experience|hobby|other",
+                "brand": "text:0:80", "store": "text:0:80", "size": "text:0:40", "color": "text:0:60",
+                "price_cents": "amount?", "url": "url:2000", "notes": "text:0:1000",
+                "priority": "enum:high|medium|low"}'::jsonb);
+  v_vals   jsonb := v_r -> 'values';
+  v_count  int;
+  v_id     bigint;
+begin
+  perform rumbo.require_valid(v_r -> 'errors');
+  -- Cuota del espacio (no es un error de un campo).
+  select count(*)::int into v_count from rumbo.gifts g where g.space_id = p_space_id;
+  if v_count >= 1000 then
+    perform rumbo.fail('limit_reached',
+      'Habéis llegado al máximo de 1000 regalos. Borrad los que ya no necesitéis (por ejemplo, los ya recibidos) '
+      || 'para añadir más.',
+      null, jsonb_build_object('max_gifts', 1000));
+  end if;
+  insert into rumbo.gifts (space_id, owner, name, category, brand, store, size, color, price_cents, url,
+                           notes, priority)
+  values (p_space_id, v_vals ->> 'owner', v_vals ->> 'name', coalesce(v_vals ->> 'category', 'other'),
+          coalesce(v_vals ->> 'brand', ''), coalesce(v_vals ->> 'store', ''), coalesce(v_vals ->> 'size', ''),
+          coalesce(v_vals ->> 'color', ''), (v_vals ->> 'price_cents')::bigint, coalesce(v_vals ->> 'url', ''),
+          coalesce(v_vals ->> 'notes', ''), coalesce(v_vals ->> 'priority', 'medium'))
+  returning id into v_id;
+  return jsonb_build_object('gift', rumbo.gift_json(v_id));
+end
+$$;
+
+-- La lista (owner), el estado y la reserva no se editan aquí.
+create or replace function rumbo.a_update_gift(p_space_id bigint, p jsonb)
+returns jsonb
+language plpgsql
+set search_path = ''
+as $$
+declare
+  v_r    jsonb := rumbo.parse_obj(p, '{"id": "id!"}'::jsonb);
+  v_id   bigint;
+  v_cur  jsonb;
+  v_cas  jsonb;
+  v_upd  jsonb;
+begin
+  perform rumbo.require_valid(v_r -> 'errors');
+  v_id := (v_r -> 'values' ->> 'id')::bigint;
+  select rumbo.gift_obj(g) into v_cur from rumbo.gifts g where g.id = v_id and g.space_id = p_space_id;
+  if not found then
+    perform rumbo.fail('not_found', 'Este regalo ya no existe.');
+  end if;
+  v_cas := rumbo.cas(p, v_cur, '{
+      "name": "text:1:120",
+      "category": "enum:clothing|shoes|accessories|jewelry|beauty|tech|books|home|experience|hobby|other",
+      "brand": "text:0:80", "store": "text:0:80", "size": "text:0:40", "color": "text:0:60",
+      "price_cents": "amount?", "url": "url:2000", "notes": "text:0:1000",
+      "priority": "enum:high|medium|low"}'::jsonb);
+  if v_cas -> 'conflicts' <> '{}'::jsonb then
+    perform rumbo.fail('conflict', rumbo.conflict_message(), v_cas -> 'conflicts', null, rumbo.gift_json(v_id));
+  end if;
+  v_upd := v_cas -> 'updates';
+  if v_upd <> '{}'::jsonb then
+    update rumbo.gifts g set
+      name = case when v_upd ? 'name' then v_upd ->> 'name' else g.name end,
+      category = case when v_upd ? 'category' then v_upd ->> 'category' else g.category end,
+      brand = case when v_upd ? 'brand' then v_upd ->> 'brand' else g.brand end,
+      store = case when v_upd ? 'store' then v_upd ->> 'store' else g.store end,
+      size = case when v_upd ? 'size' then v_upd ->> 'size' else g.size end,
+      color = case when v_upd ? 'color' then v_upd ->> 'color' else g.color end,
+      price_cents = case when v_upd ? 'price_cents' then (v_upd ->> 'price_cents')::bigint else g.price_cents end,
+      url = case when v_upd ? 'url' then v_upd ->> 'url' else g.url end,
+      notes = case when v_upd ? 'notes' then v_upd ->> 'notes' else g.notes end,
+      priority = case when v_upd ? 'priority' then v_upd ->> 'priority' else g.priority end,
+      updated_at = now()
+    where g.id = v_id;
+  end if;
+  return jsonb_build_object('gift', rumbo.gift_json(v_id));
+end
+$$;
+
+create or replace function rumbo.a_delete_gift(p_space_id bigint, p jsonb)
+returns jsonb
+language plpgsql
+set search_path = ''
+as $$
+declare
+  v_r   jsonb := rumbo.parse_obj(p, '{"id": "id!"}'::jsonb);
+  v_id  bigint;
+begin
+  perform rumbo.require_valid(v_r -> 'errors');
+  v_id := (v_r -> 'values' ->> 'id')::bigint;
+  delete from rumbo.gifts g where g.id = v_id and g.space_id = p_space_id;
+  if not found then
+    perform rumbo.fail('not_found', 'Este regalo ya no existe.');
+  end if;
+  return jsonb_build_object('deleted_gift_id', v_id);
+end
+$$;
+
+-- «Lo regalo yo»: solo la otra persona (by distinto de owner) y mientras el
+-- regalo no se haya recibido. Idempotente. No cambia updated_at, para no
+-- delatar la sorpresa.
+create or replace function rumbo.a_reserve_gift(p_space_id bigint, p jsonb)
+returns jsonb
+language plpgsql
+set search_path = ''
+as $$
+declare
+  v_r     jsonb := rumbo.parse_obj(p, '{"id": "id!", "by": "enum:a|b!"}'::jsonb);
+  v_id    bigint;
+  v_by    text;
+  v_g     rumbo.gifts%rowtype;
+begin
+  perform rumbo.require_valid(v_r -> 'errors');
+  v_id := (v_r -> 'values' ->> 'id')::bigint;
+  v_by := v_r -> 'values' ->> 'by';
+  select * into v_g from rumbo.gifts g where g.id = v_id and g.space_id = p_space_id;
+  if not found then
+    perform rumbo.fail('not_found', 'Este regalo ya no existe.');
+  end if;
+  if v_by = v_g.owner then
+    perform rumbo.require_valid(jsonb_build_object('by',
+      'Un regalo de tu propia lista solo lo puede reservar la otra persona.'));
+  end if;
+  if v_g.status = 'received' then
+    perform rumbo.fail('conflict', 'Este regalo ya está marcado como recibido.', null,
+                      jsonb_build_object('reason', 'received'), rumbo.gift_json(v_id));
+  end if;
+  if v_g.reserved_by is distinct from v_by then
+    update rumbo.gifts g set reserved_by = v_by, reserved_at = now() where g.id = v_id;
+  end if;
+  return jsonb_build_object('gift', rumbo.gift_json(v_id));
+end
+$$;
+
+-- Quita la reserva (idempotente). Tampoco cambia updated_at.
+create or replace function rumbo.a_unreserve_gift(p_space_id bigint, p jsonb)
+returns jsonb
+language plpgsql
+set search_path = ''
+as $$
+declare
+  v_r    jsonb := rumbo.parse_obj(p, '{"id": "id!"}'::jsonb);
+  v_id   bigint;
+begin
+  perform rumbo.require_valid(v_r -> 'errors');
+  v_id := (v_r -> 'values' ->> 'id')::bigint;
+  perform 1 from rumbo.gifts g where g.id = v_id and g.space_id = p_space_id;
+  if not found then
+    perform rumbo.fail('not_found', 'Este regalo ya no existe.');
+  end if;
+  update rumbo.gifts g set reserved_by = null, reserved_at = null where g.id = v_id and g.reserved_by is not null;
+  return jsonb_build_object('gift', rumbo.gift_json(v_id));
+end
+$$;
+
+-- Recibido / pendiente (idempotente). La reserva se conserva: en un regalo
+-- recibido, reserved_by indica quién lo regaló.
+create or replace function rumbo.a_set_gift_received(p_space_id bigint, p jsonb)
+returns jsonb
+language plpgsql
+set search_path = ''
+as $$
+declare
+  v_r         jsonb := rumbo.parse_obj(p, '{"id": "id!", "received": "bool!"}'::jsonb);
+  v_id        bigint;
+  v_received  boolean;
+  v_status    text;
+begin
+  perform rumbo.require_valid(v_r -> 'errors');
+  v_id := (v_r -> 'values' ->> 'id')::bigint;
+  v_received := (v_r -> 'values' ->> 'received')::boolean;
+  select g.status into v_status from rumbo.gifts g where g.id = v_id and g.space_id = p_space_id;
+  if not found then
+    perform rumbo.fail('not_found', 'Este regalo ya no existe.');
+  end if;
+  if v_received and v_status = 'wanted' then
+    update rumbo.gifts g set status = 'received', received_at = now(), updated_at = now() where g.id = v_id;
+  elsif not v_received and v_status = 'received' then
+    update rumbo.gifts g set status = 'wanted', received_at = null, updated_at = now() where g.id = v_id;
+  end if;
+  return jsonb_build_object('gift', rumbo.gift_json(v_id));
+end
+$$;
+
+-- Perfil de regalos (tallas y gustos) con compare-and-set por campo. Cada talla
+-- es un campo independiente: changes/base llevan «sizes» como objeto parcial y
+-- los conflictos se señalan como «sizes.shoes», «sizes.top»…
+create or replace function rumbo.a_set_gift_profile(p_space_id bigint, p jsonb)
+returns jsonb
+language plpgsql
+set search_path = ''
+as $$
+declare
+  v_r        jsonb := rumbo.parse_obj(p, '{"person": "enum:a|b!"}'::jsonb);
+  v_person   text;
+  v_changes  jsonb := p -> 'changes';
+  v_base     jsonb := p -> 'base';
+  v_keys     text[] := rumbo.gift_size_keys();
+  v_prof     jsonb;
+  v_cur      jsonb;
+  v_specs    jsonb := '{"favorite_colors": "text:0:300", "favorite_brands": "text:0:300",
+                        "likes": "text:0:1000", "dislikes": "text:0:1000"}'::jsonb;
+  v_k        text;
+  v_v        jsonb;
+  v_cas      jsonb;
+  v_upd      jsonb;
+  v_sizes    jsonb;
+begin
+  perform rumbo.require_valid(v_r -> 'errors');
+  v_person := v_r -> 'values' ->> 'person';
+  if v_changes is null or jsonb_typeof(v_changes) <> 'object' then
+    perform rumbo.require_valid(jsonb_build_object('changes', 'Faltan los cambios.'));
+  end if;
+  if v_changes ? 'sizes' then
+    if jsonb_typeof(v_changes -> 'sizes') <> 'object' then
+      perform rumbo.require_valid(jsonb_build_object('sizes', 'Formato no válido.'));
+    end if;
+    for v_k, v_v in select e.key, e.value from jsonb_each(v_changes -> 'sizes') as e loop
+      v_changes := v_changes || jsonb_build_object('sizes.' || v_k, v_v);
+    end loop;
+    v_changes := v_changes - 'sizes';
+  end if;
+  if jsonb_typeof(v_base) = 'object' then
+    if jsonb_typeof(v_base -> 'sizes') = 'object' then
+      for v_k, v_v in select e.key, e.value from jsonb_each(v_base -> 'sizes') as e loop
+        v_base := v_base || jsonb_build_object('sizes.' || v_k, v_v);
+      end loop;
+    end if;
+    v_base := v_base - 'sizes';
+  end if;
+
+  v_prof := rumbo.gift_profile_json(p_space_id, v_person);
+  v_cur := v_prof - 'sizes';
+  foreach v_k in array v_keys loop
+    v_cur := v_cur || jsonb_build_object('sizes.' || v_k, v_prof -> 'sizes' -> v_k);
+    v_specs := v_specs || jsonb_build_object('sizes.' || v_k, 'text:0:40');
+  end loop;
+
+  v_cas := rumbo.cas(jsonb_build_object('changes', v_changes, 'base', v_base), v_cur, v_specs);
+  if v_cas -> 'conflicts' <> '{}'::jsonb then
+    perform rumbo.fail('conflict', rumbo.conflict_message(), v_cas -> 'conflicts', null, v_prof);
+  end if;
+  v_upd := v_cas -> 'updates';
+  if v_upd <> '{}'::jsonb then
+    v_sizes := v_prof -> 'sizes';
+    foreach v_k in array v_keys loop
+      if v_upd ? ('sizes.' || v_k) then
+        v_sizes := v_sizes || jsonb_build_object(v_k, v_upd -> ('sizes.' || v_k));
+      end if;
+    end loop;
+    insert into rumbo.gift_profiles (space_id, person, sizes, favorite_colors, favorite_brands, likes, dislikes,
+                                     updated_at)
+    values (p_space_id, v_person, v_sizes,
+            coalesce(v_upd ->> 'favorite_colors', v_prof ->> 'favorite_colors'),
+            coalesce(v_upd ->> 'favorite_brands', v_prof ->> 'favorite_brands'),
+            coalesce(v_upd ->> 'likes', v_prof ->> 'likes'),
+            coalesce(v_upd ->> 'dislikes', v_prof ->> 'dislikes'),
+            now())
+    on conflict (space_id, person) do update set
+      sizes = excluded.sizes,
+      favorite_colors = excluded.favorite_colors,
+      favorite_brands = excluded.favorite_brands,
+      likes = excluded.likes,
+      dislikes = excluded.dislikes,
+      updated_at = excluded.updated_at;
+  end if;
+  return jsonb_build_object('gift_profile', rumbo.gift_profile_json(p_space_id, v_person));
+end
+$$;
+
 -- -----------------------------------------------------------------------------
 -- Creación de espacios y datos de demostración
 -- -----------------------------------------------------------------------------
@@ -1999,6 +3501,218 @@ declare
 begin
   select t.id into v_tab from rumbo.tabs t where t.space_id = p_space_id and t.name = p_tab_name;
   return (rumbo.a_create_goal(p_space_id, p_goal || jsonb_build_object('tab_id', v_tab)) -> 'goal' ->> 'id')::bigint;
+end
+$$;
+
+-- Próximo día de la semana (ISO: 1 = lunes … 7 = domingo) estrictamente
+-- posterior a p_from.
+create or replace function rumbo.demo_next_dow(p_from date, p_dow int)
+returns date
+language sql
+immutable
+set search_path = ''
+as $$
+  select p_from + (((p_dow - extract(isodow from p_from)::int + 6) % 7) + 1)
+$$;
+
+-- Demo: planes de las próximas seis semanas.
+create or replace function rumbo.seed_demo_plans(p_space_id bigint)
+returns void
+language plpgsql
+set search_path = ''
+as $$
+declare
+  v_today  date := rumbo.today();
+  v_tue    date := rumbo.demo_next_dow(rumbo.today(), 2);
+  v_wed    date := rumbo.demo_next_dow(rumbo.today(), 3);
+  v_thu    date := rumbo.demo_next_dow(rumbo.today(), 4);
+  v_fri    date := rumbo.demo_next_dow(rumbo.today(), 5);
+  v_sat    date := rumbo.demo_next_dow(rumbo.today(), 6);
+  v_sun    date := rumbo.demo_next_dow(rumbo.today(), 7);
+begin
+  perform rumbo.a_create_event(p_space_id, jsonb_build_object(
+    'title', 'Cena en Casa Lola', 'category', 'date', 'who', 'both',
+    'start_date', to_char(v_sat, 'YYYY-MM-DD'), 'start_time', '21:00', 'end_time', '23:00',
+    'place', 'Calle de Cervantes 14, Madrid', 'url', 'https://www.example.com/casa-lola',
+    'notes', 'Reserva a nombre de Lucía. Pedir mesa en la terraza.'));
+  perform rumbo.a_create_event(p_space_id, jsonb_build_object(
+    'title', 'Clase de salsa', 'category', 'plan', 'who', 'both',
+    'start_date', to_char(v_tue, 'YYYY-MM-DD'), 'start_time', '20:00', 'end_time', '21:30',
+    'place', 'Escuela de baile Compás, Calle de Toledo 41', 'repeat', 'weekly',
+    'notes', 'Llevar calzado cómodo y una botella de agua.'));
+  perform rumbo.a_create_event(p_space_id, jsonb_build_object(
+    'title', 'Revisión en el dentista', 'category', 'health', 'who', 'a',
+    'start_date', to_char(v_thu, 'YYYY-MM-DD'), 'start_time', '10:15', 'end_time', '11:00',
+    'place', 'Clínica Dental Sonrisas, Calle de Alcalá 120'));
+  perform rumbo.a_create_event(p_space_id, jsonb_build_object(
+    'title', 'Visita al piso de la calle del Olmo', 'category', 'home', 'who', 'both',
+    'start_date', to_char(v_wed + 7, 'YYYY-MM-DD'), 'start_time', '18:30', 'end_time', '19:30',
+    'place', 'Calle del Olmo 7, Madrid',
+    'notes', 'Llevar la lista de preguntas para la agencia y medir el salón.'));
+  perform rumbo.a_create_event(p_space_id, jsonb_build_object(
+    'title', 'Comida en casa de los padres de Lucía', 'category', 'family', 'who', 'both',
+    'start_date', to_char(v_sun + 7, 'YYYY-MM-DD'), 'start_time', '14:00',
+    'place', 'Alcalá de Henares', 'notes', 'Llevamos el postre.'));
+  perform rumbo.a_create_event(p_space_id, jsonb_build_object(
+    'title', 'Escapada a Asturias', 'category', 'trip', 'who', 'both', 'all_day', true,
+    'start_date', to_char(v_fri + 14, 'YYYY-MM-DD'), 'end_date', to_char(v_fri + 16, 'YYYY-MM-DD'),
+    'place', 'Cangas de Onís (Asturias)',
+    'notes', 'Casa rural reservada. Salimos el viernes después de comer.'));
+  perform rumbo.a_create_event(p_space_id, jsonb_build_object(
+    'title', 'Cumpleaños de Daniel', 'category', 'birthday', 'who', 'b', 'all_day', true,
+    'start_date', to_char(v_today + 30, 'YYYY-MM-DD'), 'repeat', 'yearly',
+    'notes', 'Comida con su familia el fin de semana siguiente.'));
+  perform rumbo.a_create_event(p_space_id, jsonb_build_object(
+    'title', 'Concierto con Marta y Javi', 'category', 'friends', 'who', 'both',
+    'start_date', to_char(v_sat + 35, 'YYYY-MM-DD'), 'start_time', '21:30', 'end_time', '23:30',
+    'place', 'Sala La Riviera, Madrid', 'url', 'https://www.example.com/entradas-concierto',
+    'notes', 'Las entradas están en el correo de Daniel.'));
+end
+$$;
+
+-- Demo: listas de regalos (una reserva y un regalo recibido en cada una) y
+-- perfiles con tallas y gustos.
+create or replace function rumbo.seed_demo_gifts(p_space_id bigint)
+returns void
+language plpgsql
+set search_path = ''
+as $$
+declare
+  v_id  bigint;
+begin
+  -- Lista de Lucía (a): lo que le gustaría que le regalara Daniel.
+  perform rumbo.a_create_gift(p_space_id, jsonb_build_object(
+    'owner', 'a', 'name', 'Botines de ante', 'category', 'shoes', 'brand', 'Lumbre',
+    'store', 'Zapatería Sol', 'size', '38', 'color', 'Marrón chocolate', 'price_cents', 8995,
+    'url', 'https://www.example.com/botines-de-ante', 'priority', 'high',
+    'notes', 'Con poco tacón, para ir a trabajar.'));
+  v_id := (rumbo.a_create_gift(p_space_id, jsonb_build_object(
+    'owner', 'a', 'name', 'Taller de cerámica para dos', 'category', 'experience',
+    'store', 'Taller Barro Vivo', 'price_cents', 9000,
+    'url', 'https://www.example.com/taller-de-ceramica', 'priority', 'high',
+    'notes', 'Los sábados por la mañana. ¡Para hacerlo juntos!')) -> 'gift' ->> 'id')::bigint;
+  perform rumbo.a_reserve_gift(p_space_id, jsonb_build_object('id', v_id, 'by', 'b'));
+  perform rumbo.a_create_gift(p_space_id, jsonb_build_object(
+    'owner', 'a', 'name', 'Jersey de punto grueso', 'category', 'clothing', 'brand', 'Norte',
+    'size', 'S', 'color', 'Verde oliva', 'price_cents', 4995,
+    'url', 'https://www.example.com/jersey-de-punto', 'priority', 'medium',
+    'notes', 'Que no pique: mejor de lana merino.'));
+  perform rumbo.a_create_gift(p_space_id, jsonb_build_object(
+    'owner', 'a', 'name', 'Una novela de misterio', 'category', 'books', 'price_cents', 2290,
+    'priority', 'low', 'notes', 'Cualquiera de la lista que tengo guardada en el móvil.'));
+  v_id := (rumbo.a_create_gift(p_space_id, jsonb_build_object(
+    'owner', 'a', 'name', 'Pendientes de plata pequeños', 'category', 'jewelry', 'color', 'Plata',
+    'price_cents', 3500, 'priority', 'medium', 'notes', 'De aro, discretos.')) -> 'gift' ->> 'id')::bigint;
+  perform rumbo.a_reserve_gift(p_space_id, jsonb_build_object('id', v_id, 'by', 'b'));
+  perform rumbo.a_set_gift_received(p_space_id, jsonb_build_object('id', v_id, 'received', true));
+
+  -- Lista de Daniel (b): lo que le gustaría que le regalara Lucía.
+  perform rumbo.a_create_gift(p_space_id, jsonb_build_object(
+    'owner', 'b', 'name', 'Zapatillas de running', 'category', 'shoes', 'brand', 'Zancada',
+    'size', '43', 'color', 'Gris y naranja', 'price_cents', 11995,
+    'url', 'https://www.example.com/zapatillas-running', 'priority', 'high',
+    'notes', 'Para asfalto, con buena amortiguación.'));
+  v_id := (rumbo.a_create_gift(p_space_id, jsonb_build_object(
+    'owner', 'b', 'name', 'Auriculares inalámbricos con cancelación de ruido', 'category', 'tech',
+    'color', 'Negro', 'price_cents', 17900, 'url', 'https://www.example.com/auriculares',
+    'priority', 'medium')) -> 'gift' ->> 'id')::bigint;
+  perform rumbo.a_reserve_gift(p_space_id, jsonb_build_object('id', v_id, 'by', 'a'));
+  perform rumbo.a_create_gift(p_space_id, jsonb_build_object(
+    'owner', 'b', 'name', 'Camisa de lino', 'category', 'clothing', 'store', 'Lino & Co.',
+    'size', 'L', 'color', 'Azul claro', 'price_cents', 3995, 'priority', 'medium'));
+  perform rumbo.a_create_gift(p_space_id, jsonb_build_object(
+    'owner', 'b', 'name', 'Entradas para un concierto de jazz', 'category', 'experience', 'price_cents', 5000,
+    'priority', 'low', 'notes', 'En el Café Central, cualquier fin de semana.'));
+  v_id := (rumbo.a_create_gift(p_space_id, jsonb_build_object(
+    'owner', 'b', 'name', 'Carretes para la cámara analógica', 'category', 'hobby', 'store', 'Foto Rápida',
+    'price_cents', 1450, 'priority', 'low', 'notes', 'En color, ISO 400. Mejor un pack de tres.'))
+    -> 'gift' ->> 'id')::bigint;
+  perform rumbo.a_set_gift_received(p_space_id, jsonb_build_object('id', v_id, 'received', true));
+
+  perform rumbo.a_set_gift_profile(p_space_id, jsonb_build_object('person', 'a', 'changes', jsonb_build_object(
+    'sizes', jsonb_build_object('top', 'S', 'bottom', '38', 'jeans', '27', 'dress_suit', '38', 'shoes', '38',
+                                'ring', '14', 'other', 'Guantes: S'),
+    'favorite_colors', 'Verde oliva, burdeos y tonos tierra',
+    'favorite_brands', 'Norte, Lumbre y cosmética natural',
+    'likes', 'La cerámica, las novelas de misterio, las plantas y el café de especialidad.',
+    'dislikes', 'Los perfumes muy intensos y la ropa con logotipos grandes.')));
+  perform rumbo.a_set_gift_profile(p_space_id, jsonb_build_object('person', 'b', 'changes', jsonb_build_object(
+    'sizes', jsonb_build_object('top', 'L', 'bottom', '44', 'jeans', '32', 'dress_suit', '52', 'shoes', '43',
+                                'hat', 'M'),
+    'favorite_colors', 'Azul marino, gris y verde botella',
+    'favorite_brands', 'Zancada y Lino & Co.',
+    'likes', 'Correr, el jazz, la fotografía analógica y cocinar los domingos.',
+    'dislikes', 'Los aparatos que no sirven para nada y los calcetines con dibujos.')));
+end
+$$;
+
+-- Demo: un contrato firmado por los dos y otro en borrador, con la versión 2
+-- de las fórmulas del documento (DOC_FORMAT_LATEST en js/contracts-utils.js
+-- cuando se escribieron estos textos).
+create or replace function rumbo.seed_demo_contracts(p_space_id bigint)
+returns void
+language plpgsql
+set search_path = ''
+as $$
+declare
+  v_today  date := rumbo.today();
+  v_c      jsonb;
+  v_id     bigint;
+  -- Trazos de firma en una caja de 400 × 150.
+  v_sig_a  text := 'M38 104 C46 78 54 50 60 34 C62 62 60 88 64 104 C74 100 86 96 98 98 '
+                || 'M112 80 C110 94 118 104 126 94 C129 88 131 82 132 78 C131 92 135 102 144 98 '
+                || 'M170 82 C158 78 152 98 162 102 C170 104 176 98 178 94 M192 80 L194 100 M196 66 L198 63 '
+                || 'M232 84 C222 76 208 90 214 100 C220 108 232 98 236 88 L238 102 C252 96 268 92 286 92 '
+                || 'M296 104 L304 70 L316 98 L328 70 L336 104 M346 102 L348 101';
+  v_sig_b  text := 'M40 100 C40 72 42 50 44 34 C78 36 96 64 78 92 C70 102 54 104 42 100 '
+                || 'M112 84 C102 78 94 96 104 100 C112 104 118 94 120 84 L122 102 '
+                || 'M136 102 L138 82 C142 76 152 76 156 84 L158 102 M174 86 C176 80 180 78 184 80 M176 66 L177 63 '
+                || 'M200 84 C190 80 186 98 196 102 C204 104 212 96 214 86 C210 82 202 84 200 90 '
+                || 'M226 62 L226 102 C244 108 262 100 280 96 '
+                || 'M292 104 L298 70 C318 66 324 84 304 88 L326 104 M338 102 L340 101';
+begin
+  v_c := rumbo.a_create_contract(p_space_id, jsonb_build_object(
+    'title', 'Acuerdo de gastos compartidos', 'template', 'expenses', 'place', 'Madrid', 'doc_format', 2,
+    'effective_date', to_char(date_trunc('month', v_today + interval '1 month'), 'YYYY-MM-DD'),
+    'intro', 'I. Que ambas partes conviven en el mismo domicilio y comparten los gastos ordinarios del hogar.' || chr(10)
+             || 'II. Que desean organizar esos gastos de forma justa, clara y transparente, para evitar malentendidos.',
+    'clauses', jsonb_build_array(
+      jsonb_build_object('title', 'Objeto', 'body',
+        'Este acuerdo regula el reparto de los gastos comunes del hogar: alquiler, suministros (luz, agua, gas e '
+        || 'internet), comunidad, compra de alimentación y productos de limpieza.'),
+      jsonb_build_object('title', 'Aportaciones a la cuenta común', 'body',
+        'Cada parte ingresará 650 € en la cuenta común durante los cinco primeros días de cada mes. Todos los gastos '
+        || 'comunes se pagarán desde esa cuenta. Si un mes el saldo no fuera suficiente, cada parte aportará la mitad '
+        || 'de la diferencia.'),
+      jsonb_build_object('title', 'Gastos personales', 'body',
+        'Los gastos personales de cada parte (ropa, ocio individual, transporte al trabajo y regalos a terceros) '
+        || 'correrán a su cargo y no se pagarán con la cuenta común.'),
+      jsonb_build_object('title', 'Gastos extraordinarios', 'body',
+        'Cualquier gasto común no habitual de más de 200 € se consultará antes con la otra parte y solo se hará de '
+        || 'mutuo acuerdo, salvo urgencia justificada.'),
+      jsonb_build_object('title', 'Revisión del acuerdo', 'body',
+        'Las partes revisarán este acuerdo cada seis meses o cuando cambie la situación económica de cualquiera de '
+        || 'ellas. Cualquier cambio se recogerá en un nuevo acuerdo firmado por ambas.')))) -> 'contract';
+  v_id := (v_c ->> 'id')::bigint;
+  perform rumbo.a_sign_contract(p_space_id, jsonb_build_object(
+    'id', v_id, 'signer', 'a', 'typed_name', 'Lucía Martín Gómez', 'signature_svg', v_sig_a,
+    'content_hash', v_c ->> 'content_hash'));
+  perform rumbo.a_sign_contract(p_space_id, jsonb_build_object(
+    'id', v_id, 'signer', 'b', 'typed_name', 'Daniel Ruiz Ortega', 'signature_svg', v_sig_b,
+    'content_hash', v_c ->> 'content_hash'));
+
+  perform rumbo.a_create_contract(p_space_id, jsonb_build_object(
+    'title', 'Reparto de tareas del hogar', 'template', 'chores', 'place', 'Madrid', 'doc_format', 2,
+    'intro', 'Que ambas partes desean repartir las tareas del hogar de forma equilibrada.',
+    'clauses', jsonb_build_array(
+      jsonb_build_object('title', 'Cocina y platos', 'body',
+        'La parte que cocine no fregará: esa tarea corresponderá a la otra. Los platos quedarán recogidos cada noche.'),
+      jsonb_build_object('title', 'Limpieza semanal', 'body',
+        'La limpieza general se hará los sábados por la mañana: Lucía se encargará de los baños y la cocina, y '
+        || 'Daniel, de aspirar, fregar el suelo y cambiar las sábanas. Cada mes se intercambiarán los turnos.'),
+      jsonb_build_object('title', 'La compra', 'body',
+        'La compra principal se hará los domingos de forma conjunta, a partir de una lista compartida que cualquiera '
+        || 'de las partes podrá completar.'))));
 end
 $$;
 
@@ -2126,6 +3840,10 @@ begin
                                          || jsonb_build_object('id', v_curso));
   perform rumbo.a_update_goal(p_space_id, '{"changes": {"status": "paused"}, "base": {"status": "active"}}'::jsonb
                                          || jsonb_build_object('id', v_coche));
+
+  perform rumbo.seed_demo_plans(p_space_id);
+  perform rumbo.seed_demo_gifts(p_space_id);
+  perform rumbo.seed_demo_contracts(p_space_id);
 end
 $$;
 
@@ -2272,14 +3990,24 @@ begin
        'set_names', 'create_tab', 'rename_tab', 'reorder_tabs', 'delete_tab',
        'create_goal', 'update_goal', 'set_budget', 'delete_goal',
        'create_task', 'update_task', 'delete_task', 'reorder_tasks',
-       'add_movement', 'void_movement', 'correct_movement', 'regenerate_link'])) then
+       'add_movement', 'void_movement', 'correct_movement', 'regenerate_link',
+       'create_contract', 'update_contract', 'delete_contract', 'sign_contract', 'withdraw_signature',
+       'sign_rescission', 'withdraw_rescission',
+       'create_event', 'update_event', 'delete_event',
+       'create_gift', 'update_gift', 'delete_gift', 'reserve_gift', 'unreserve_gift', 'set_gift_received',
+       'set_gift_profile'])) then
     perform rumbo.require_valid(jsonb_build_object('action', 'Acción desconocida.'));
   end if;
   if jsonb_typeof(v_payload) <> 'object' then
     perform rumbo.require_valid(jsonb_build_object('payload', 'Los datos de la operación deben ser un objeto JSON.'));
   end if;
-  if pg_column_size(v_payload) > 65536 then
-    perform rumbo.require_valid(jsonb_build_object('payload', 'La operación es demasiado grande (máximo 64 KB).'));
+  -- Tamaño máximo: 64 KB para los datos y otros 64 KB para «base» (los valores
+  -- de partida de las ediciones con compare-and-set). base repite lo que se
+  -- edita (en update_contract, la lista completa de cláusulas): si contara en
+  -- el mismo límite, un borrador de más de 32 KB ya no se podría guardar.
+  if pg_column_size(v_payload - 'base') > 65536 or pg_column_size(v_payload -> 'base') > 65536 then
+    perform rumbo.require_valid(jsonb_build_object('payload',
+      'Hay demasiado texto para guardarlo de una vez. Acorta el contenido y vuelve a intentarlo.'));
   end if;
 
   -- Idempotencia: un reintento con el mismo op_id devuelve la respuesta guardada.
@@ -2329,6 +4057,23 @@ begin
     when 'void_movement'    then rumbo.a_void_movement(v_space_id, v_payload)
     when 'correct_movement' then rumbo.a_correct_movement(v_space_id, v_payload)
     when 'regenerate_link'  then rumbo.a_regenerate_link(v_space_id, v_payload)
+    when 'create_contract'     then rumbo.a_create_contract(v_space_id, v_payload)
+    when 'update_contract'     then rumbo.a_update_contract(v_space_id, v_payload)
+    when 'delete_contract'     then rumbo.a_delete_contract(v_space_id, v_payload)
+    when 'sign_contract'       then rumbo.a_sign_contract(v_space_id, v_payload)
+    when 'withdraw_signature'  then rumbo.a_withdraw_signature(v_space_id, v_payload)
+    when 'sign_rescission'     then rumbo.a_sign_rescission(v_space_id, v_payload)
+    when 'withdraw_rescission' then rumbo.a_withdraw_rescission(v_space_id, v_payload)
+    when 'create_event'        then rumbo.a_create_event(v_space_id, v_payload)
+    when 'update_event'        then rumbo.a_update_event(v_space_id, v_payload)
+    when 'delete_event'        then rumbo.a_delete_event(v_space_id, v_payload)
+    when 'create_gift'         then rumbo.a_create_gift(v_space_id, v_payload)
+    when 'update_gift'         then rumbo.a_update_gift(v_space_id, v_payload)
+    when 'delete_gift'         then rumbo.a_delete_gift(v_space_id, v_payload)
+    when 'reserve_gift'        then rumbo.a_reserve_gift(v_space_id, v_payload)
+    when 'unreserve_gift'      then rumbo.a_unreserve_gift(v_space_id, v_payload)
+    when 'set_gift_received'   then rumbo.a_set_gift_received(v_space_id, v_payload)
+    when 'set_gift_profile'    then rumbo.a_set_gift_profile(v_space_id, v_payload)
   end;
 
   update rumbo.spaces s set rev = s.rev + 1 where s.id = v_space_id returning s.rev into v_rev;
