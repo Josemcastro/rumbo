@@ -169,6 +169,7 @@ No es necesario para usarla, pero si quieres probarla antes de subirla:
 - `tests/sql-tests.html` ejecuta las pruebas de la base de datos (libro de movimientos, permisos, conflictos, planes, regalos, contratos…) en PGlite, también la actualización desde la versión publicada (`tests/fixtures/schema-v1.sql`).
 - `tests/planner-tests.html`, `tests/gifts-tests.html` y `tests/contracts-tests.html` comprueban la lógica de Planes, Regalos y Contrato (fechas y repeticiones, protección de sorpresas, plantillas, firmas…).
 - `tests/shared-tests.html` comprueba piezas comunes: quién usa cada dispositivo (por espacio), los avisos con hojas abiertas y el contraste de algunos colores.
+- `tests/forms-conflict-tests.html` comprueba que, si los dos editáis a la vez lo mismo (un objetivo, una tarea, un regalo o las tallas y gustos), volver a guardar no deshace lo que cambió el otro.
 
 ## Estructura del proyecto
 
