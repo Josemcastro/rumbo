@@ -5,6 +5,9 @@
 - **Vuestros ahorros**: cuánto tenéis en total, cuánto está reservado para cada objetivo y cuánto queda disponible.
 - **Vuestros objetivos**: la entrada de un piso, un viaje, la boda, un fondo de emergencia… con su meta, su desglose, su fecha deseada y su progreso.
 - **Las tareas** que faltan para conseguir cada objetivo.
+- **Vuestros planes**: un calendario compartido con cenas, viajes, cumpleaños…
+- **Vuestros regalos**: la lista de deseos de cada uno, para reservar un regalo sin que la otra persona lo sepa.
+- **Vuestros acuerdos**: contratos sencillos que firmáis los dos en la pantalla y que, una vez firmados, ya no se pueden cambiar.
 
 No hay usuarios ni contraseñas. Se entra con un **enlace privado** que crearéis al empezar. Los dos usáis el mismo enlace y los cambios aparecen en el otro dispositivo en unos segundos.
 
@@ -28,7 +31,7 @@ La web son archivos estáticos (HTML, CSS y JavaScript) que se publican gratis c
 3. Pégalo en el SQL Editor y pulsa **Run**.
 4. Debe terminar sin errores (verás «Success. No rows returned»). Si Supabase te pregunta si quieres ejecutar una consulta con operaciones «destructivas», confírmalo: el script se puede ejecutar varias veces y **no borra datos**.
 
-> Si en el futuro actualizas la web con una versión nueva, repite este paso con el `schema.sql` nuevo.
+> **Para actualizar a una versión nueva de la web:** ejecutad primero el `schema.sql` nuevo en el SQL Editor (este paso) y después subid los archivos nuevos (paso 6). Al revés, las secciones nuevas se verían vacías y no podrían guardar nada hasta que se ejecutara el SQL. El script no borra datos.
 
 ### 3. Copia la dirección del proyecto y la clave pública en `config.js`
 
@@ -97,9 +100,9 @@ Si solo queréis curiosear antes, pulsad **Ver una demostración**: crea un espa
 
 ### 8. Primeros pasos dentro
 
-La barra de abajo lleva a **Resumen**, **Objetivos**, **Ahorros** y **Ajustes**.
+La barra de abajo lleva a **Resumen**, **Objetivos**, **Ahorros**, **Planes**, **Regalos** y **Contrato**. **Ajustes** se abre con el engranaje de arriba a la derecha.
 
-1. En **Ajustes → Vosotros**, poned vuestros nombres. En **Ajustes → Apariencia** podéis elegir modo claro, oscuro o automático (en cada dispositivo).
+1. En **Ajustes → Vosotros**, poned vuestros nombres. En **Ajustes → Apariencia** podéis elegir modo claro, oscuro o automático, y en **Ajustes → Este dispositivo**, quién lo usa (sirve para firmar como tú, reservar regalos para la otra persona y no ver las sorpresas que te preparan). Las dos cosas se eligen en cada dispositivo; quién lo usa, además, en cada espacio: lo que elijáis en una demostración no cuenta en el vuestro.
 2. En **Ahorros**, pulsad **Registrar ahorros iniciales** y escribid cuánto tenéis ahorrado hoy en total.
 3. En **Objetivos**, pulsad **Nuevo objetivo**: nombre, meta en euros, pestaña, para quién y prioridad (si tenéis elegida una pestaña, como «Vivienda», se propone esa). En «Más opciones» podéis añadir fecha deseada, notas, un desglose del presupuesto y los primeros pasos. Las pestañas se crean, ordenan y renombran en **Ajustes → Pestañas de objetivos**.
 4. En cada objetivo, **Añadir aportación** permite:
@@ -109,6 +112,21 @@ La barra de abajo lleva a **Resumen**, **Objetivos**, **Ahorros** y **Ajustes**.
 6. Cuando paguéis algo del objetivo, usad **Registrar pago** (en el menú «···» del bloque Dinero). Si el pago supera lo reservado, la web os ofrecerá cubrir la diferencia con el dinero disponible.
 
 Nada se borra del historial: si os equivocáis en un movimiento, usad **Corregir** o **Anular** en la pestaña **Ahorros**. Si un cambio dejara algún saldo en negativo, la web no lo permitirá y os dirá qué movimiento ajustar.
+
+**Planes.** Un calendario del mes que compartís. Pulsad **Nuevo plan**: título, fecha, hora o «Todo el día», lugar, categoría, para quién y si se repite. Tocad un día para ver sus planes; debajo aparecen los próximos. Desde el detalle de un plan podéis editarlo, abrir el lugar en Mapas o añadirlo a vuestro calendario (archivo `.ics`).
+
+**Regalos.** Cada uno tiene su lista de deseos (con talla, color, precio aproximado, enlace y prioridad) y una ficha de **Tallas y gustos**. Si el dispositivo sabe quién lo usa, **Regalos** abre la lista de la otra persona: pulsad **Lo regalo yo** para reservar un regalo sin que se entere. En **Mi lista** añadís lo que os gustaría y marcáis **Ya me lo han regalado** cuando llegue.
+
+- La protección de las sorpresas depende de **Ajustes → Este dispositivo**: es una comodidad, no una barrera de seguridad. Las reservas viajan a los dos dispositivos con el resto de datos, y quien tenga el enlace puede cambiar «Este dispositivo» y verlas.
+- Si en un dispositivo no se ha indicado quién lo usa, las reservas no se muestran y la web pregunta quién eres antes de dejar reservar.
+
+**Contrato.** Acuerdos por escrito entre los dos (gastos compartidos, tareas de casa, convivencia, una mascota…), a partir de una plantilla o en blanco.
+
+1. Pulsad **Nuevo contrato**, elegid una plantilla y completad el borrador: título, lugar, fechas, exposición y cláusulas. Rellenad los huecos entre corchetes (`[importe]`, `[día]`…): la web os recuerda los que falten.
+2. Cada uno firma con el dedo, el ratón o un lápiz (**Firmar como …**). Mientras falte la otra firma, se puede retirar la propia.
+3. **Cuando los dos han firmado, el contrato ya no se puede editar ni borrar.** Solo se puede **rescindir de mutuo acuerdo**, con la firma de los dos, y sigue visible con todas las firmas. Se puede imprimir o guardar en PDF.
+
+Rumbo deja constancia del texto, de quién lo firmó y cuándo. Es un documento privado entre vosotros: no verifica identidades ni sustituye el asesoramiento de un profesional ni un documento ante notario.
 
 ### 9. Regenerar el enlace (si se ha compartido por error)
 
@@ -124,10 +142,12 @@ En **Ajustes → Enlace del espacio → Regenerar enlace**:
 - **La clave pública de Supabase es pública por diseño.** Está pensada para ir dentro de webs y apps. Por sí sola no permite leer ni escribir vuestros datos.
 - **Los datos no son accesibles directamente.** Se guardan en un esquema privado de la base de datos (`rumbo`) que Supabase no expone. Las tablas no tienen permisos para el público y además tienen la seguridad por filas activada sin ninguna regla, por si acaso.
 - **Solo se accede a través de unas pocas funciones que exigen el secreto del enlace** (`rumbo_create_space`, `rumbo_get_state`, `rumbo_get_rev` y `rumbo_mutate`). Cada función comprueba el secreto y solo trabaja con los datos de ese espacio.
-- **El secreto del enlace** es un valor aleatorio de 256 bits generado en vuestro navegador. Va en la parte de la dirección que está detrás de `#`, que los navegadores **nunca envían** a GitHub ni a ningún servidor al cargar la página. La web solo lo envía a Supabase dentro de las peticiones (nunca en la dirección). En la base de datos solo se guarda su huella (SHA-256), nunca el secreto en sí. La web no lo guarda en el navegador ni lo escribe en la consola.
+- **El secreto del enlace** es un valor aleatorio de 256 bits generado en vuestro navegador. Va en la parte de la dirección que está detrás de `#`, que los navegadores **nunca envían** a GitHub ni a ningún servidor al cargar la página. La web solo lo envía a Supabase dentro de las peticiones (nunca en la dirección). En la base de datos solo se guarda su huella (SHA-256), nunca el secreto en sí. La web no lo escribe en la consola. Si el dispositivo recuerda vuestro espacio (para abrirlo directamente, también desde la pantalla de inicio), el enlace se guarda en el almacenamiento de ese navegador; se olvida en **Ajustes → Este dispositivo → Olvidar en este dispositivo**. Las demostraciones no se recuerdan.
+- **Al imprimir** (o guardar en PDF), la web quita el enlace de la dirección mientras dura la impresión, para que no salga en la cabecera o el pie que añaden los navegadores. Aun así, revisad lo que compartáis.
 - **El repositorio no contiene ningún dato vuestro**: solo el código de la web y la clave pública. Por eso puede ser público.
 - La web no usa analítica, cookies ni recursos de terceros más allá de la librería oficial de Supabase (servida por cdn.jsdelivr.net con versión fija). Pide a los buscadores que no la indexen (`robots.txt` y etiquetas `noindex`).
 - Lo que sí debéis cuidar: **quien tenga el enlace tiene acceso completo**. Si sospecháis que alguien lo tiene, regeneradlo (paso 9).
+- **«Este dispositivo» no protege nada:** solo decide qué se muestra en cada dispositivo (por ejemplo, ocultar las reservas de regalos que os preparan). Cualquiera con el enlace puede cambiarlo.
 
 ## Limitaciones
 
@@ -137,32 +157,50 @@ En **Ajustes → Enlace del espacio → Regenerar enlace**:
   Usar la web al menos una vez por semana evita la pausa.
 - Si GitHub o Supabase no están disponibles (o no hay conexión), la web no puede mostrar ni guardar datos en ese momento. Cuando un guardado falla por la conexión, la web ofrece **Reintentar** sin riesgo de duplicarlo.
 - Los cálculos son orientativos (no incluyen intereses ni inflación). La web no se conecta a vuestro banco: los movimientos se registran a mano.
+- Si la web estaba abierta (por ejemplo, desde la pantalla de inicio del móvil) cuando subisteis una versión nueva, puede que Planes, Regalos o Contrato pidan **recargar la página** para abrirse.
 
 ## Probarla en tu ordenador (opcional)
 
 No es necesario para usarla, pero si quieres probarla antes de subirla:
 
 - Los navegadores no permiten abrir esta web con doble clic (`file://`); hace falta servir la carpeta con **cualquier servidor estático**. Por ejemplo, si tienes Python instalado, desde la carpeta del proyecto: `python3 -m http.server 8000` y abre `http://localhost:8000/`. (Python solo se usa para probar en local; la web publicada no lo necesita.)
-- **Sin Supabase:** abre `http://localhost:8000/tests/app-local.html`. Es la web completa funcionando contra una base de datos Postgres que corre dentro del propio navegador (PGlite), ejecutando el mismo `supabase/schema.sql`. Los datos se quedan solo en ese navegador y una franja indica que es el modo de pruebas. Puedes abrirla en dos pestañas para ver la sincronización.
+- **Sin Supabase:** abre `http://localhost:8000/tests/app-local.html`. Es la web completa funcionando contra una base de datos Postgres que corre dentro del propio navegador (PGlite), ejecutando el mismo `supabase/schema.sql`. Los datos se quedan solo en ese navegador y una franja indica que es el modo de pruebas. Puedes abrirla en dos pestañas para ver la sincronización. Con `?db=<nombre>` (por ejemplo `tests/app-local.html?db=regalos`) usa otra base de datos local, con su propio espacio recordado: así se puede probar en varias pestañas a la vez sin mezclar datos.
 - `tests/format-tests.html` comprueba los formatos de importes, porcentajes y fechas.
-- `tests/sql-tests.html` ejecuta las pruebas de la base de datos (libro de movimientos, permisos, conflictos…) en PGlite.
+- `tests/sql-tests.html` ejecuta las pruebas de la base de datos (libro de movimientos, permisos, conflictos, planes, regalos, contratos…) en PGlite, también la actualización desde la versión publicada (`tests/fixtures/schema-v1.sql`).
+- `tests/planner-tests.html`, `tests/gifts-tests.html` y `tests/contracts-tests.html` comprueban la lógica de Planes, Regalos y Contrato (fechas y repeticiones, protección de sorpresas, plantillas, firmas…).
+- `tests/shared-tests.html` comprueba piezas comunes: quién usa cada dispositivo (por espacio), los avisos con hojas abiertas y el contraste de algunos colores.
 
 ## Estructura del proyecto
 
 ```
 index.html              Página de la web
-styles.css              Estilos
+styles.css              Estilos comunes (colores de los temas claro y oscuro, barra, Ajustes…)
+styles/                 Estilos de cada sección: planner.css (Planes), gifts.css (Regalos),
+                        contracts.css (Contrato)
 config.js               Dirección y clave pública de Supabase (rellénalo tú)
 manifest.webmanifest    Datos para añadir la web a la pantalla de inicio
 icon.svg                Icono
 robots.txt, .nojekyll   No indexar / servir los archivos tal cual en GitHub Pages
 js/                     Código de la aplicación (sin compilación)
-  app.js                Arranque, sesión, ruteo y renderizado
+  app.js                Arranque, sesión, estado, ruteo y renderizado
+  router.js             Rutas dentro de la dirección (#<enlace>/objetivos, /planes, /regalos…)
   theme-boot.js         Aplica el tema elegido (claro, oscuro o automático) antes de pintar
+  theme.js              Preferencia de tema de cada dispositivo
   api.js                Llamadas a Supabase (funciones RPC) y gestión de errores
   sync.js               Sincronización en tiempo real y sondeo de respaldo
-  views/, forms/        Pantallas y formularios
+  me.js                 «¿Quién usa este dispositivo?» (de cada dispositivo y cada espacio)
+  ui.js, icons.js       Piezas de interfaz e iconos
+  format.js, labels.js  Importes, fechas y textos (nombres, meses, días de la semana…)
+  planner-utils.js      Cálculos de Planes (calendario, repeticiones, próximos planes)
+  gifts-utils.js        Lógica de Regalos (listas, reservas y protección de sorpresas)
+  contracts-utils.js    Lógica de Contrato (texto del documento, huella, firmas)
+  contract-templates.js Plantillas de contrato
+  signature-pad.js      Recuadro para firmar con el dedo, el ratón o un lápiz
+  views/, forms/        Pantallas y formularios. Planes (planner.js), Regalos (gifts.js) y
+                        Contratos (contracts.js, contract.js) se cargan al abrirlos: si una
+                        sección falla, el resto de la web sigue funcionando
   backend-pglite.js     Base de datos local para tests/app-local.html (no se usa en la web publicada)
-supabase/schema.sql     Base de datos: se pega una vez en el SQL Editor de Supabase
+supabase/schema.sql     Base de datos: se pega en el SQL Editor de Supabase (y otra vez con cada versión nueva)
 tests/                  Páginas de prueba (no hacen falta para usar la web)
+  fixtures/schema-v1.sql  La base de datos de la primera versión publicada, para probar la actualización
 ```

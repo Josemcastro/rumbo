@@ -1,7 +1,7 @@
 {
   "name": "Rumbo",
   "short_name": "Rumbo",
-  "description": "Ahorros, objetivos y tareas en común para dos personas.",
+  "description": "Ahorros, objetivos, planes, regalos y acuerdos en común para dos personas.",
   "lang": "es-ES",
   "scope": "./",
   "display": "standalone",

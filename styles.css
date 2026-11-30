@@ -12,6 +12,7 @@
   --accent: #0071e3;
   --accent-hover: #0062c4;
   --accent-soft: #e8f1fc;
+  --accent-text: #005bb5; /* texto en acento sobre --accent-soft: 5,8:1 (--accent solo llega a 4,1:1) */
   --on-accent: #ffffff;
   --border: #d2d2d7;
   --border-soft: #e5e5ea;
@@ -47,6 +48,7 @@
   --accent: #2997ff;
   --accent-hover: #4aa8ff;
   --accent-soft: #10273f;
+  --accent-text: #2997ff;
   --on-accent: #000000;
   --border: #3a3a3c;
   --border-soft: #2c2c2e;
@@ -74,6 +76,7 @@
     --accent: #2997ff;
     --accent-hover: #4aa8ff;
     --accent-soft: #10273f;
+    --accent-text: #2997ff;
     --on-accent: #000000;
     --border: #3a3a3c;
     --border-soft: #2c2c2e;
@@ -310,18 +313,34 @@ strong { font-weight: 600; }
 .brand:hover { text-decoration: none; }
 .brand-logo { width: 28px; height: 28px; border-radius: 7px; }
 
+.topbar-end { display: flex; align-items: center; gap: 6px; min-width: 0; }
 .sync { display: inline-flex; align-items: center; gap: 6px; font-size: 0.8125rem; color: var(--muted); white-space: nowrap; padding: 0 2px; min-width: 0; }
 .sync-dot { width: 8px; height: 8px; border-radius: 50%; background: var(--muted); flex: none; }
 .sync.is-live .sync-dot { background: var(--success); }
 .sync.is-reconnecting .sync-dot { background: var(--warning); }
 .sync.is-offline .sync-dot { background: var(--danger); }
+/* Ajustes: engranaje al final de la barra superior. Zona táctil de 44 px; el margen negativo
+   alinea el dibujo con el margen de la página. Se resalta en cualquier página de Ajustes. */
+.topbar-gear {
+  display: inline-flex; align-items: center; justify-content: center; flex: none;
+  width: 44px; height: 44px; margin-right: -10px; border-radius: 50%;
+  color: var(--muted); -webkit-tap-highlight-color: transparent;
+  transition: color 0.15s ease, background-color 0.15s ease;
+}
+.topbar-gear .icon { width: 22px; height: 22px; }
+.topbar-gear:hover { color: var(--text); background: color-mix(in srgb, var(--text) 7%, transparent); text-decoration: none; }
+.topbar-gear.is-current { color: var(--accent-text); background: var(--accent-soft); }
+.topbar-gear:active { transform: scale(0.95); }
+.topbar-gear:focus-visible { outline-offset: -1px; border-radius: 50%; }
 
 /* Barra de navegación inferior flotante («en el aire»): píldora centrada, translúcida,
-   separada del borde inferior y de los lados. */
+   separada del borde inferior y de los lados. Seis destinos de la misma anchura; en
+   pantallas estrechas se ajustan márgenes, iconos y textos para que quepan los seis. */
 .bottom-nav {
   position: fixed; z-index: 25;
-  left: 12px; right: 12px; bottom: calc(var(--nav-gap) + env(safe-area-inset-bottom));
-  max-width: 420px; margin: 0 auto; padding: 6px;
+  left: calc(10px + env(safe-area-inset-left)); right: calc(10px + env(safe-area-inset-right));
+  bottom: calc(var(--nav-gap) + env(safe-area-inset-bottom));
+  max-width: 540px; margin: 0 auto; padding: 6px;
   background: var(--surface);
   background: color-mix(in srgb, var(--surface) 82%, transparent);
   -webkit-backdrop-filter: saturate(180%) blur(16px);
@@ -329,20 +348,20 @@ strong { font-weight: 600; }
   border: 1px solid var(--border-soft); border-radius: 999px;
   box-shadow: var(--shadow-float);
 }
-.bottom-nav-list { list-style: none; display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 4px; }
+.bottom-nav-list { list-style: none; display: grid; grid-template-columns: repeat(6, minmax(0, 1fr)); gap: 2px; }
 .bottom-nav-link {
   display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 3px;
-  min-height: 52px; padding: 5px 4px; border-radius: 999px;
-  color: var(--muted); font-size: 0.6875rem; font-weight: 500; line-height: 1.1; letter-spacing: 0.01em;
+  min-height: 52px; padding: 5px 2px; border-radius: 16px;
+  color: var(--muted); font-size: 0.65625rem; font-weight: 500; line-height: 1.1; letter-spacing: 0;
   -webkit-tap-highlight-color: transparent;
   transition: color 0.15s ease, background-color 0.15s ease;
 }
 .bottom-nav-link .icon { width: 22px; height: 22px; }
 .bottom-nav-label { max-width: 100%; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .bottom-nav-link:hover { color: var(--text); text-decoration: none; }
-.bottom-nav-link.is-current { color: var(--accent); background: var(--accent-soft); }
+.bottom-nav-link.is-current { color: var(--accent-text); background: var(--accent-soft); }
 .bottom-nav-link:active { transform: scale(0.97); }
-.bottom-nav-link:focus-visible { outline-offset: -3px; }
+.bottom-nav-link:focus-visible { outline-offset: -3px; border-radius: 16px; }
 
 /* Hueco inferior para que la barra flotante no tape el final del contenido. */
 .main {
@@ -353,6 +372,9 @@ strong { font-weight: 600; }
 /* ---------- Vistas ---------- */
 
 .view { display: flex; flex-direction: column; gap: 24px; min-width: 0; }
+/* Sección que se está cargando (Planes, Regalos, Contratos): solo aparece si tarda. */
+.view-loading { align-items: center; justify-content: center; gap: 14px; padding: 72px 0; color: var(--muted); animation: fade-in 0.2s ease 0.3s both; }
+.view-loading-text { font-size: 0.9375rem; }
 .view-head { display: flex; flex-direction: column; gap: 6px; }
 .view-head-row { flex-direction: row; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 8px; }
 .view-head-center { align-items: center; text-align: center; }
@@ -488,7 +510,7 @@ strong { font-weight: 600; }
   background: var(--surface-2); color: var(--muted);
 }
 .badge .icon { width: 14px; height: 14px; }
-.badge-active { color: var(--accent); background: var(--accent-soft); }
+.badge-active { color: var(--accent-text); background: var(--accent-soft); }
 .badge-done { color: var(--success); background: var(--success-soft); }
 .badge-paused { color: var(--warning); background: var(--warning-soft); }
 
@@ -497,7 +519,9 @@ strong { font-weight: 600; }
 .empty-center { align-items: center; text-align: center; border: 0; padding: 8px 12px; }
 .empty-text { color: var(--muted); }
 .empty-page { align-items: center; text-align: center; border: 0; padding: 48px 0; gap: 12px; }
-.empty-page .icon { width: 32px; height: 32px; color: var(--muted); }
+/* Solo el icono decorativo de la página (no los de sus botones). */
+.empty-page > .icon { width: 32px; height: 32px; color: var(--muted); }
+.empty-actions { display: flex; flex-wrap: wrap; justify-content: center; gap: 8px; }
 
 /* ---------- Ahorros ---------- */
 
@@ -638,6 +662,40 @@ a.settings-row:active, button.settings-row:active { background: var(--border-sof
 .settings-status > .icon { width: 22px; height: 22px; color: var(--muted); margin-top: 1px; }
 .settings-status.is-on > .icon { color: var(--success); }
 
+/* «¿Quién usa este dispositivo?» (js/me.js): lista con la inicial y ✓, o control segmentado. */
+.who-picker { border: 0; margin: 0; padding: 0; min-width: 0; }
+.who-legend { float: left; width: 100%; padding: 0 16px; margin-bottom: 8px; font-size: 0.8125rem; font-weight: 500; color: var(--muted); }
+.who-legend + * { clear: both; }
+.who-option { position: relative; min-width: 0; }
+.who-row:hover { background: var(--surface-2); }
+.who-row:active { background: var(--border-soft); }
+.who-avatar {
+  width: 30px; height: 30px; flex: none; border-radius: 50%;
+  display: flex; align-items: center; justify-content: center;
+  background: var(--accent-soft); color: var(--accent-text); font-size: 0.875rem; font-weight: 600; line-height: 1;
+}
+.who-avatar.is-unset { background: var(--surface-2); color: var(--muted); }
+.who-avatar .icon { width: 18px; height: 18px; }
+.who-check { display: flex; flex: none; color: var(--accent); visibility: hidden; }
+.who-check .icon { width: 20px; height: 20px; stroke-width: 2; }
+.who-option input:checked + .who-row .who-check { visibility: visible; }
+.who-option input:focus-visible + .who-row { outline: 3px solid var(--focus); outline-offset: -3px; border-radius: var(--radius-l); }
+.who-seg {
+  display: grid; grid-auto-flow: column; grid-auto-columns: minmax(0, 1fr);
+  background: var(--surface); border: 1px solid var(--border-soft); border-radius: 999px;
+}
+.who-seg-option {
+  position: relative; display: flex; align-items: center; justify-content: center;
+  min-height: 44px; padding: 0 12px; border-radius: 999px; cursor: pointer;
+  color: var(--muted); font-size: 0.875rem; font-weight: 500; -webkit-tap-highlight-color: transparent;
+}
+.who-seg-option::before { content: ""; position: absolute; inset: 4px; border-radius: 999px; transition: background-color 0.15s ease; }
+.who-seg-option:hover { color: var(--text); }
+.who-seg-text { position: relative; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.who-option input:checked + .who-seg-option { color: var(--accent-text); }
+.who-option input:checked + .who-seg-option::before { background: var(--accent-soft); }
+.who-option input:focus-visible + .who-seg-option { outline: 3px solid var(--focus); outline-offset: -2px; }
+
 /* Sobre Rumbo */
 .about-head { display: flex; flex-direction: column; align-items: center; gap: 8px; text-align: center; padding: 4px 0 8px; }
 .about-logo { width: 72px; height: 72px; border-radius: 17px; margin-bottom: 4px; }
@@ -736,15 +794,17 @@ a.settings-row:active, button.settings-row:active { background: var(--border-sof
 .field-error { display: flex; align-items: flex-start; gap: 6px; color: var(--danger); font-size: 0.875rem; }
 .field-error .icon { width: 16px; height: 16px; margin-top: 2px; }
 
-input[type="text"], input[type="date"], select, textarea {
+input[type="text"], input[type="date"], input[type="time"], input[type="datetime-local"], input[type="month"],
+input[type="url"], input[type="email"], input[type="tel"], input[type="number"], input[type="search"], select, textarea {
   width: 100%; min-height: 44px; padding: 10px 12px;
   border: 1px solid var(--border); border-radius: var(--radius-s);
   background: var(--surface); color: var(--text);
   font: inherit; font-size: 1rem;
   -webkit-appearance: none; appearance: none;
 }
-input[type="date"] { display: block; min-width: 0; }
-input[type="date"]::-webkit-date-and-time-value { text-align: left; }
+input[type="date"], input[type="time"], input[type="datetime-local"], input[type="month"] { display: block; min-width: 0; }
+input[type="date"]::-webkit-date-and-time-value, input[type="time"]::-webkit-date-and-time-value,
+input[type="datetime-local"]::-webkit-date-and-time-value, input[type="month"]::-webkit-date-and-time-value { text-align: left; }
 select {
   padding-right: 36px;
   background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%236e6e73' stroke-width='1.5' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M6 9l6 6 6-6'/%3E%3C/svg%3E");
@@ -842,6 +902,8 @@ input[aria-invalid="true"], select[aria-invalid="true"], textarea[aria-invalid="
 }
 /* Con la barra inferior, los avisos salen justo encima de ella (nunca detrás). */
 body:has(.bottom-nav) .toasts { padding-bottom: calc(var(--nav-gap) + var(--nav-height) + 10px + env(safe-area-inset-bottom)); }
+/* Con una hoja abierta, la zona de avisos está dentro de ella (js/ui.js) y la barra queda tapada. */
+dialog.sheet > .toasts { padding-bottom: calc(16px + env(safe-area-inset-bottom)); }
 .toast {
   pointer-events: auto;
   display: flex; align-items: center; gap: 10px;
@@ -878,6 +940,8 @@ body:has(.bottom-nav) .toasts { padding-bottom: calc(var(--nav-gap) + var(--nav-
   }
   .form-actions .btn { flex: 0 0 auto; }
   .view-title { font-size: 2.25rem; }
+  .bottom-nav-list { gap: 4px; }
+  .bottom-nav-link { font-size: 0.6875rem; padding-left: 4px; padding-right: 4px; }
 }
 
 /* En pantallas anchas (ratón) los chips de Objetivos se reparten en líneas centradas en vez
@@ -889,6 +953,25 @@ body:has(.bottom-nav) .toasts { padding-bottom: calc(var(--nav-gap) + var(--nav-
 
 @media (max-width: 359px) {
   .sync-text { display: none; }
+  /* Seis destinos en 320 px: barra más ancha, iconos y textos un poco más pequeños. */
+  .bottom-nav { left: calc(6px + env(safe-area-inset-left)); right: calc(6px + env(safe-area-inset-right)); padding: 6px 4px; }
+  .bottom-nav-link { padding: 5px 1px; font-size: 0.625rem; letter-spacing: -0.01em; }
+  .bottom-nav-link .icon { width: 21px; height: 21px; }
+}
+
+/* Por debajo de 320 px (un móvil de 320 px con zoom, por ejemplo) los nombres ya no caben
+   enteros: solo iconos, más grandes, y cada destino conserva unos 44 px de ancho (hasta unos
+   276 px). El nombre sigue siendo el nombre accesible del enlace. */
+@media (max-width: 319.98px) {
+  .bottom-nav { left: calc(4px + env(safe-area-inset-left)); right: calc(4px + env(safe-area-inset-right)); padding: 4px 0; }
+  .bottom-nav-list { gap: 0; }
+  .bottom-nav-link { padding: 4px 0; border-radius: 999px; }
+  .bottom-nav-link:focus-visible { border-radius: 999px; }
+  .bottom-nav-link .icon { width: 24px; height: 24px; }
+  .bottom-nav-label {
+    position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px;
+    overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; border: 0;
+  }
 }
 
 /* ---------- Movimiento reducido ---------- */
