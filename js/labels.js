@@ -1,5 +1,7 @@
 // Textos de la interfaz derivados de valores del modelo (estados, prioridades, tipos…).
 
+import { todayISO } from './format.js';
+
 export const STATUS_LABELS = { active: 'Activo', paused: 'En pausa', done: 'Cumplido', archived: 'Archivado' };
 export const STATUS_ICONS = { active: 'circle', paused: 'pause', done: 'checkCircle', archived: 'archive' };
 export const PRIORITY_LABELS = { high: 'Alta', medium: 'Media', low: 'Baja' };
@@ -20,6 +22,47 @@ export const SORT_OPTIONS = [
   { value: 'date', label: 'Fecha deseada' },
   { value: 'progress', label: 'Progreso económico' },
 ];
+
+/** Nombres completos de los meses (en minúscula, como se escriben en español). */
+export const MONTH_NAMES = ['enero', 'febrero', 'marzo', 'abril', 'mayo', 'junio', 'julio', 'agosto', 'septiembre', 'octubre', 'noviembre', 'diciembre'];
+
+/** «2026-12» → «diciembre de 2026» ('' si no es un mes válido). */
+export function monthLabel(monthKey) {
+  const m = /^(\d{4})-(\d{2})$/.exec(String(monthKey ?? ''));
+  const index = m ? Number(m[2]) - 1 : -1;
+  return index >= 0 && index < 12 ? `${MONTH_NAMES[index]} de ${m[1]}` : '';
+}
+
+/** Días de la semana, empezando en lunes (como en España). */
+export const WEEKDAY_NAMES = ['lunes', 'martes', 'miércoles', 'jueves', 'viernes', 'sábado', 'domingo'];
+/** Iniciales de los días para la cabecera de un calendario (X = miércoles). */
+export const WEEKDAY_INITIALS = ['L', 'M', 'X', 'J', 'V', 'S', 'D'];
+
+/** Día de la semana de una fecha «AAAA-MM-DD»: 0 = lunes … 6 = domingo (-1 si no es válida). */
+export function weekdayIndex(iso) {
+  const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(String(iso ?? ''));
+  if (!m) return -1;
+  const date = new Date(Date.UTC(Number(m[1]), Number(m[2]) - 1, Number(m[3])));
+  if (date.getUTCMonth() !== Number(m[2]) - 1 || date.getUTCDate() !== Number(m[3])) return -1;
+  return (date.getUTCDay() + 6) % 7;
+}
+
+/**
+ * «2026-12-06» → «sábado, 6 de diciembre»; si no es del año de `today`, «sábado, 6 de
+ * diciembre de 2027». Devuelve '' si la fecha no es válida.
+ */
+export function longDateLabel(iso, today = todayISO()) {
+  const day = weekdayIndex(iso);
+  if (day < 0) return '';
+  const [y, mo, d] = String(iso).split('-').map(Number);
+  const sameYear = String(today).slice(0, 4) === String(y);
+  return `${WEEKDAY_NAMES[day]}, ${d} de ${MONTH_NAMES[mo - 1]}${sameYear ? '' : ` de ${y}`}`;
+}
+
+/** La otra persona del espacio: 'a' ↔ 'b' (null si no se indica una de las dos). */
+export function otherPerson(person) {
+  return person === 'a' ? 'b' : person === 'b' ? 'a' : null;
+}
 
 /** Nombres visibles de los dos miembros (con alternativa si están vacíos). */
 export function memberNames(space) {

@@ -99,11 +99,37 @@ export function button(label, onClick, { variant = 'secondary', iconName = null,
 }
 
 // ---------- Toasts (aria-live) ----------
+// Las hojas son <dialog> modales: se pintan por encima de todo y dejan inerte lo que queda
+// fuera (no se puede pulsar ni enfocar, y los lectores de pantalla no lo anuncian). Por eso,
+// mientras haya alguna abierta, la zona de avisos vive dentro de la de más arriba (se mueve al
+// abrir y al cerrar cada hoja) y, al cerrarse la última, vuelve a su sitio.
 
 let toastRegion = null;
+let toastHome = null; // { parent, next }: sitio de la zona de avisos sin hojas abiertas
+let toastRegionMovedAt = -Infinity;
 
 export function initToasts() {
   toastRegion = document.getElementById('toasts');
+  if (toastRegion && !toastRegion.closest('dialog')) {
+    toastHome = { parent: toastRegion.parentNode, next: toastRegion.nextSibling };
+  }
+  placeToasts();
+}
+
+/** Lleva la zona de avisos a la hoja abierta de más arriba o, si no hay ninguna, a su sitio. */
+function placeToasts() {
+  if (!toastRegion) return;
+  const top = [...openSheets].pop();
+  let parent = top ? top.dialog : null;
+  let next = null;
+  if (!parent) {
+    if (!toastHome) return;
+    parent = toastHome.parent;
+    next = toastHome.next && toastHome.next.parentNode === parent ? toastHome.next : null;
+  }
+  if (toastRegion.parentNode === parent) return;
+  parent.insertBefore(toastRegion, next);
+  toastRegionMovedAt = Date.now();
 }
 
 /**
@@ -112,6 +138,7 @@ export function initToasts() {
 export function toast(message, { type = 'info', action = null, timeout } = {}) {
   if (!toastRegion) initToasts();
   if (!toastRegion) return;
+  placeToasts();
   const el = h('div', { class: ['toast', type === 'error' && 'toast-error'], role: type === 'error' ? 'alert' : 'status' },
     type === 'error' ? icon('alert') : icon('check'),
     h('span', { class: 'toast-text' }, message));
@@ -126,15 +153,23 @@ export function toast(message, { type = 'info', action = null, timeout } = {}) {
     el.append(h('button', { type: 'button', class: 'toast-action', onClick: () => { remove(); action.onClick(); } }, action.label));
   }
   el.append(h('button', { type: 'button', class: 'toast-close', 'aria-label': 'Cerrar aviso', onClick: remove }, icon('close')));
-  toastRegion.append(el);
-  while (toastRegion.children.length > 3) toastRegion.firstElementChild.remove();
+  const show = () => {
+    if (removed) return;
+    toastRegion.append(el);
+    while (toastRegion.children.length > 3) toastRegion.firstElementChild.remove();
+  };
+  // Si la zona acaba de cambiar de sitio (p. ej. «Guardar» cierra una hoja y avisa a la vez),
+  // el aviso entra un instante después, cuando el lector de pantalla ya la tiene localizada.
+  if (Date.now() - toastRegionMovedAt < TOAST_SETTLE_MS) setTimeout(show, TOAST_SETTLE_MS); else show();
   const ms = timeout ?? (action ? 12000 : type === 'error' ? 7000 : 3000);
   setTimeout(remove, ms);
 }
 
+const TOAST_SETTLE_MS = 150;
+
 // ---------- Hojas modales (<dialog> nativo: foco atrapado y Escape) ----------
 
-const openSheets = new Set();
+const openSheets = new Set(); // en orden de apertura: la última es la de más arriba
 
 /** Cierra todas las hojas abiertas (p. ej. si el enlace deja de ser válido). */
 export function closeAllSheets() {
@@ -198,6 +233,7 @@ export function openSheet({ title, content = [], className = '', initialFocus = 
       if (closed || (busy && !force)) return;
       closed = true;
       openSheets.delete(api);
+      placeToasts(); // antes de que el diálogo desaparezca con los avisos dentro
       dialog.classList.add('is-closing');
       const finish = () => {
         if (dialog.open) dialog.close();
@@ -228,6 +264,7 @@ export function openSheet({ title, content = [], className = '', initialFocus = 
   document.body.append(dialog);
   openSheets.add(api);
   dialog.showModal();
+  placeToasts();
   // El foco se mueve dentro del mismo gesto del usuario: en iOS abre el teclado.
   const target = (initialFocus && !initialFocus.closest('[hidden]') && !initialFocus.disabled ? initialFocus : null)
     || firstEditable(body) || fallbackFocus || closeBtn;
@@ -301,6 +338,49 @@ export function amountInput(props = {}) {
 
 export function dateInput(props = {}) {
   return h('input', { type: 'date', ...props });
+}
+
+/** Hora («HH:MM») con el selector nativo del dispositivo. */
+export function timeInput(props = {}) {
+  return h('input', { type: 'time', ...props });
+}
+
+/** Dirección web (teclado con «.com» y «/» en el móvil). Validadla con safeHttpUrl(). */
+export function urlInput(props = {}) {
+  return h('input', { type: 'url', inputmode: 'url', autocomplete: 'off', spellcheck: 'false', placeholder: 'https://…', ...props });
+}
+
+/**
+ * Dirección escrita por una persona → dirección http(s) completa, o null si no lo es.
+ * Añade «https://» si falta («tienda.com/abrigo» → «https://tienda.com/abrigo») y rechaza
+ * cualquier otro esquema (javascript:, data:, file:…).
+ */
+export function safeHttpUrl(value) {
+  let v = String(value ?? '').trim();
+  if (!v || /\s/.test(v)) return null;
+  // «tienda.com:8080/x» no es un esquema: un esquema no lleva puntos.
+  if (!/^[a-z][a-z0-9+-]*:/i.test(v)) v = `https://${v}`;
+  try {
+    const url = new URL(v);
+    if (url.protocol !== 'https:' && url.protocol !== 'http:') return null;
+    if (!url.hostname || !url.hostname.includes('.')) return null;
+    return url.href;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Enlace a otra web: se abre en una pestaña nueva, sin enviar de dónde venís. Solo admite
+ * direcciones http(s) (ver safeHttpUrl); si no lo es, devuelve el contenido sin enlace.
+ * `label` es la etiqueta accesible (p. ej. «Abrir el artículo en la tienda»).
+ */
+export function externalLink(url, content, { className = null, label = null, dataset = null } = {}) {
+  const href = safeHttpUrl(url);
+  if (!href) return h('span', { class: className }, content);
+  return h('a', {
+    href, target: '_blank', rel: 'noopener noreferrer', class: className, 'aria-label': label, dataset,
+  }, content);
 }
 
 export function selectInput(options, value, props = {}) {

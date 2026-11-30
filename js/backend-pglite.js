@@ -4,11 +4,17 @@
 //   rpc(name, params)                 → select public.<name>(p_x => $1, …)
 //   realtime(channelName, handlers)   → BroadcastChannel('rumbo-local') entre pestañas
 // Los datos quedan en IndexedDB de este navegador (idb://rumbo-local-test).
+// Con ?db=<nombre> en la dirección (tests/app-local.html?db=planes) se usa otra base de datos
+// (idb://rumbo-local-<nombre>) con su propio canal entre pestañas: así varias pestañas pueden
+// probar a la vez sin mezclar datos. Sin el parámetro todo funciona como siempre.
 
 import { ApiError, toApiError } from './api.js';
+import { localTestDb } from './router.js';
 
 const PGLITE_URL = 'https://cdn.jsdelivr.net/npm/@electric-sql/pglite@0.2.17/dist/index.js';
-const DB_URL = 'idb://rumbo-local-test';
+const LOCAL_DB = localTestDb();
+const DB_URL = LOCAL_DB ? `idb://rumbo-local-${LOCAL_DB}` : 'idb://rumbo-local-test';
+const BUS_NAME = LOCAL_DB ? `rumbo-local:${LOCAL_DB}` : 'rumbo-local';
 const SCHEMA_URL = new URL('../supabase/schema.sql', import.meta.url);
 const NAME_RE = /^rumbo_[a-z_]+$/;
 const PARAM_RE = /^p_[a-z_]+$/;
@@ -103,7 +109,7 @@ export async function createPgliteBackend({ onProgress } = {}) {
     return typeof value === 'bigint' ? Number(value) : value;
   }
 
-  const bus = typeof BroadcastChannel === 'function' ? new BroadcastChannel('rumbo-local') : null;
+  const bus = typeof BroadcastChannel === 'function' ? new BroadcastChannel(BUS_NAME) : null;
   const subscribers = new Set();
   if (bus) {
     bus.addEventListener('message', (event) => {
@@ -126,5 +132,5 @@ export async function createPgliteBackend({ onProgress } = {}) {
     };
   }
 
-  return { kind: 'pglite', rpc, realtime };
+  return { kind: 'pglite', rpc, realtime, dbName: LOCAL_DB };
 }

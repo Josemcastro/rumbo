@@ -1,11 +1,14 @@
 // Punto de entrada de «Rumbo»: configuración, sesión (secreto del fragmento), estado,
-// sincronización, ruteo y renderizado de vistas.
+// sincronización, ruteo y renderizado de vistas. Planes, Regalos y Contratos se cargan
+// con import() dinámico la primera vez que se abren (ver «Vistas que se cargan al abrirlas»).
 
 import { createApi, createSupabaseBackend, isValidSecret, newOpId, ApiError, CONFLICT_MESSAGE, MESSAGES } from './api.js';
 import { createSync } from './sync.js';
-import { parseHash, buildHash, sameRoute } from './router.js';
-import { h, icon, replaceChildren, initToasts, toast, closeAllSheets } from './ui.js';
-import { memberNames } from './labels.js';
+import { parseHash, buildHash, sameRoute, localTestDb } from './router.js';
+import { h, icon, button, replaceChildren, initToasts, toast, closeAllSheets } from './ui.js';
+import { memberNames, monthLabel } from './labels.js';
+import { getMe, setMeScope } from './me.js';
+import { todayISO } from './format.js';
 import { applyTheme, getThemePref } from './theme.js';
 import { renderShell, updateShell, setSyncStatus } from './views/shell.js';
 import {
@@ -25,9 +28,21 @@ const VIEWS = {
   settings: renderSettings,
 };
 
+// Vistas en módulos aparte, que se cargan al abrirlas por primera vez. Cada módulo exporta
+// su función de render, que recibe `app` y devuelve un nodo del DOM (como las de arriba), y,
+// si quiere, documentTitle(app) para el título de la pestaña del navegador.
+const LAZY_VIEWS = {
+  planner: { path: './views/planner.js', exportName: 'renderPlannerView' },
+  gifts: { path: './views/gifts.js', exportName: 'renderGiftsView' },
+  contracts: { path: './views/contracts.js', exportName: 'renderContractsView' },
+  contract: { path: './views/contract.js', exportName: 'renderContractView' },
+};
+
 const root = document.getElementById('app');
 const config = window.RUMBO_CONFIG || {};
 const backendKind = config.backend === 'pglite' || document.documentElement.dataset.backend === 'pglite' ? 'pglite' : 'supabase';
+// Pruebas locales en paralelo: tests/app-local.html?db=<nombre> usa su propia base de datos.
+const localDb = backendKind === 'pglite' ? localTestDb() : null;
 
 let api = null;
 let session = null; // { secret, state, status, sync, shell, refreshing, refreshAgain, route }
@@ -63,7 +78,9 @@ const prefs = {
 // envía a ningún sitio; se olvida si el enlace deja de valer o desde Ajustes.
 // Las demostraciones no se recuerdan.
 
-const rememberKey = () => 'rumbo.space.' + (backendKind === 'pglite' ? 'local' : String(config.supabaseUrl || ''));
+// Base de datos que usa esta página: el proyecto de Supabase o la base local de pruebas.
+const deviceScope = () => (backendKind === 'pglite' ? (localDb ? `local:${localDb}` : 'local') : String(config.supabaseUrl || ''));
+const rememberKey = () => 'rumbo.space.' + deviceScope();
 const remembered = {
   get() {
     try {
@@ -107,6 +124,36 @@ function isDemoState(state) {
   return v === true || v === 1 || v === 't' || v === 'true';
 }
 
+// «¿Quién usa este dispositivo?» (js/me.js) va ligado al espacio abierto, por su id (no cambia
+// al regenerar el enlace): lo elegido en una demostración no pasa a vuestro espacio. En las
+// demostraciones solo se guarda en memoria.
+setMeScope(() => {
+  const state = session ? session.state : null;
+  const id = state && state.space ? state.space.id : null;
+  if (id === null || id === undefined || id === '') return null;
+  return { key: `${deviceScope()}:${id}`, persist: !isDemoState(state) };
+});
+
+/**
+ * Un servidor con una versión anterior de supabase/schema.sql aún no envía los datos de
+ * Planes, Regalos y Contratos: se completan vacíos para que las vistas puedan contar con ellos.
+ */
+function normalizeState(state) {
+  if (!state || typeof state !== 'object') return state;
+  for (const key of ['contracts', 'events', 'gifts']) {
+    if (!Array.isArray(state[key])) state[key] = [];
+  }
+  const profiles = state.gift_profiles;
+  if (!profiles || typeof profiles !== 'object' || Array.isArray(profiles)) state.gift_profiles = {};
+  return state;
+}
+
+/** Elemento de una lista por su id (acepta el id como número o como texto). */
+function findById(list, id) {
+  if (!Array.isArray(list) || id === null || id === undefined) return null;
+  return list.find((item) => item && String(item.id) === String(id)) || null;
+}
+
 // ---------- Objeto «app» que reciben las vistas y formularios ----------
 
 const app = {
@@ -124,7 +171,14 @@ const app = {
   toast,
 
   names() { return memberNames(app.state && app.state.space); },
+  /** Quién usa este dispositivo en este espacio: 'a', 'b' o null (sin indicar). Ver js/me.js. */
+  me() { return getMe(); },
+  /** Imprime (o guarda en PDF) la página sin el enlace privado en la dirección. */
+  print() { printPage(); },
   goal(id) { return app.state ? app.state.goals.find((g) => g.id === id) || null : null; },
+  contract(id) { return findById(app.state && app.state.contracts, id); },
+  event(id) { return findById(app.state && app.state.events, id); },
+  gift(id) { return findById(app.state && app.state.gifts, id); },
   tab(id) { return app.state ? app.state.tabs.find((t) => t.id === id) || null : null; },
   tabName(id) { const t = app.tab(id); return t ? t.name : ''; },
   sortedTabs() { return app.state ? [...app.state.tabs].sort((a, b) => a.position - b.position || a.id - b.id) : []; },
@@ -302,7 +356,7 @@ const app = {
 function applyState(s, state) {
   if (!state || typeof state !== 'object') return;
   if (s.state && Number(state.rev) < Number(s.state.rev)) return;
-  s.state = state;
+  s.state = normalizeState(state);
   s.status = 'ready';
   renderMain({ routeChanged: false });
   for (const fn of [...stateListeners]) {
@@ -333,7 +387,7 @@ async function loadInitial(s) {
   try {
     const state = await api.getState(s.secret);
     if (s !== session) return;
-    s.state = state;
+    s.state = normalizeState(state);
     s.status = 'ready';
     if (!isDemoState(state)) remembered.set(s.secret);
     s.sync.start(s.secret);
@@ -349,18 +403,150 @@ async function loadInitial(s) {
   }
 }
 
+// ---------- Vistas que se cargan al abrirlas (import dinámico) ----------
+// Planes, Regalos y Contratos viven en sus propios módulos y se cargan la primera vez que se
+// abren. Si uno no se puede cargar, solo esa sección muestra un aviso: el resto de la app sigue
+// funcionando.
+//  - Sin conexión (TypeError al descargar): «Reintentar».
+//  - El archivo no encaja con los módulos que esta página ya tiene cargados (SyntaxError, p. ej.
+//    la app seguía abierta cuando se publicó una versión nueva) o ya ha fallado un reintento
+//    estando conectados: se propone «Recargar la página», porque reintentar reutiliza esos
+//    mismos módulos.
+
+// nombre de la vista → { status: 'loading'|'ready'|'error', module, attempt, retry, promise, canRetry, needsReload }
+const lazyModules = new Map();
+
+function loadLazyView(name, { retry = false } = {}) {
+  const def = LAZY_VIEWS[name];
+  const prev = lazyModules.get(name);
+  if (prev && (prev.status === 'loading' || (prev.status === 'ready' && !retry))) return prev.promise;
+  const attempt = prev ? prev.attempt + 1 : 1;
+  const url = new URL(def.path, import.meta.url);
+  // El navegador recuerda un módulo que falló con su misma dirección: al reintentar se pide otra.
+  if (attempt > 1) url.searchParams.set('v', String(attempt));
+  const entry = { status: 'loading', module: null, attempt, retry, promise: null, canRetry: true, needsReload: false };
+  lazyModules.set(name, entry);
+  entry.promise = import(url.href)
+    .then((mod) => {
+      if (typeof mod[def.exportName] !== 'function') throw new Error(`no exporta la función ${def.exportName}()`);
+      entry.module = mod;
+      entry.status = 'ready';
+    })
+    .catch((err) => {
+      entry.status = 'error';
+      const fetchFailed = !!err && err.name === 'TypeError';
+      entry.canRetry = fetchFailed;
+      // Sin conexión, recargar la página no la abriría: entonces se sigue proponiendo reintentar.
+      entry.needsReload = !fetchFailed || (attempt > 1 && navigator.onLine !== false);
+      console.error(`[Rumbo] No se ha podido cargar js/${def.path.slice(2)}:`, err);
+    })
+    .then(() => onLazySettled(name, entry));
+  return entry.promise;
+}
+
+/** Al terminar de cargar (o de fallar) se pinta la vista, si sigue siendo la abierta. */
+function onLazySettled(name, entry) {
+  if (lazyModules.get(name) !== entry) return;
+  const s = session;
+  if (!s || s.status !== 'ready' || !s.state || currentRoute.name !== name) return;
+  if (entry.retry) {
+    if (entry.status !== 'ready') {
+      toast(entry.needsReload
+        ? 'Sigue sin poder abrirse. Prueba a recargar la página.'
+        : 'Sigue sin poder abrirse. Comprueba la conexión e inténtalo de nuevo.', { type: 'error' });
+    }
+    renderMain({ routeChanged: entry.status === 'ready', focus: true, lazySettled: true });
+  } else {
+    renderMain({ routeChanged: true, focus: s.lazyFocus === true, lazySettled: true });
+  }
+}
+
+/**
+ * Vista de una sección que se carga aparte. `entering`: se acaba de abrir (no es un repintado
+ * por datos nuevos); si la última vez no se pudo cargar, se vuelve a intentar.
+ */
+function renderLazy(name, entering) {
+  const def = LAZY_VIEWS[name];
+  let entry = lazyModules.get(name);
+  if (!entry || (entering && entry.status === 'error')) {
+    loadLazyView(name);
+    entry = lazyModules.get(name);
+  }
+  if (entry.status === 'loading') {
+    return h('div', { class: 'view view-loading', role: 'status', dataset: { lazy: 'loading' } },
+      h('div', { class: 'spinner', 'aria-hidden': 'true' }),
+      h('p', { class: 'view-loading-text' }, 'Cargando…'));
+  }
+  let { canRetry, needsReload } = entry;
+  if (entry.status === 'ready') {
+    try {
+      const node = entry.module[def.exportName](app);
+      if (node instanceof Node) return node;
+      throw new Error(`${def.exportName}() no ha devuelto ningún elemento`);
+    } catch (err) {
+      console.error(`[Rumbo] Error al mostrar js/${def.path.slice(2)}:`, err);
+    }
+    // Falla al pintarse: lo más probable es una versión nueva publicada con la app abierta.
+    canRetry = true;
+    needsReload = true;
+  }
+  // La acción principal lleva data-fk="lazy-action": si un reintento falla, el foco pasa a ella.
+  const reload = needsReload
+    ? button('Recargar la página', () => location.reload(), { variant: 'primary', iconName: 'refresh', dataset: { fk: 'lazy-action' } })
+    : null;
+  let busy = false;
+  const retry = canRetry ? button('Reintentar', () => {
+    if (busy) return;
+    busy = true;
+    retry.classList.add('is-busy');
+    retry.setAttribute('aria-busy', 'true');
+    retry.setAttribute('aria-disabled', 'true');
+    loadLazyView(name, { retry: true });
+  }, reload
+    ? { variant: 'secondary', dataset: { fk: 'lazy-retry' } }
+    : { variant: 'primary', iconName: 'refresh', dataset: { fk: 'lazy-action' } }) : null;
+  return h('div', { class: 'view' },
+    h('div', { class: 'empty empty-page' },
+      icon('alert'),
+      h('h1', { class: 'view-title' }, TITLES[name]),
+      h('p', { class: 'empty-text' }, needsReload
+        ? 'Puede que haya una versión nueva de Rumbo: recarga la página para abrir esta sección.'
+        : 'No se ha podido abrir esta sección. Comprueba la conexión e inténtalo de nuevo.'),
+      reload && retry ? h('div', { class: 'empty-actions' }, reload, retry) : reload || retry));
+}
+
 // ---------- Renderizado ----------
 
-const TITLES = { summary: 'Resumen', goals: 'Objetivos', savings: 'Ahorros', settings: 'Ajustes' };
+const TITLES = {
+  summary: 'Resumen', goals: 'Objetivos', savings: 'Ahorros', settings: 'Ajustes',
+  planner: 'Planes', gifts: 'Regalos', contracts: 'Contratos', contract: 'Contrato',
+};
+
+const capitalize = (text) => (text ? text[0].toLocaleUpperCase('es') + text.slice(1) : text);
 
 function pageTitle(route) {
+  const lazy = lazyModules.get(route.name);
+  if (lazy && lazy.status === 'ready' && typeof lazy.module.documentTitle === 'function') {
+    try {
+      const title = lazy.module.documentTitle(app);
+      if (title) return String(title);
+    } catch { /* se usa el título por defecto */ }
+  }
   if (route.name === 'goal') return (app.goal(route.id) || {}).name || 'Objetivo';
   if (route.name === 'goals' && route.id != null) return `${app.tabName(route.id) || 'Pestaña'} · Objetivos`;
   if (route.name === 'settings' && route.section) return `${settingsTitle(route.section)} · Ajustes`;
+  if (route.name === 'planner' && route.month) return `${capitalize(monthLabel(route.month))} · Planes`;
+  if (route.name === 'gifts' && route.person) return `${app.names()[route.person]} · Regalos`;
+  if (route.name === 'contract') return (app.contract(route.id) || {}).title || 'Contrato';
   return TITLES[route.name];
 }
 
-function renderMain({ routeChanged }) {
+/**
+ * Pinta la vista de la ruta actual. `routeChanged`: se llega a otra página (arriba del todo y
+ * foco en el título). `focus`: fuerza (true/false) que se mueva el foco al título.
+ * `lazySettled`: repintado porque una sección que se cargaba aparte ya ha terminado.
+ */
+function renderMain({ routeChanged, focus = null, lazySettled = false }) {
   const s = session;
   if (!s || s.status !== 'ready' || !s.state) return;
   if (!s.shell || !root.contains(s.shell.root)) {
@@ -368,12 +554,16 @@ function renderMain({ routeChanged }) {
     replaceChildren(root, s.shell.root);
     routeChanged = true;
   }
-  // La barra inferior vuelve a «Objetivos» con la última pestaña elegida.
+  // La barra inferior vuelve a «Objetivos» con la última pestaña elegida, a «Planes» con el
+  // último mes visto y a «Regalos» con la última lista abierta.
   if (currentRoute.name === 'goals') uiMemory.set('goals-tab', currentRoute.id ?? null);
+  if (currentRoute.name === 'planner') uiMemory.set('planner-month', currentRoute.month ?? null);
+  if (currentRoute.name === 'gifts') uiMemory.set('gifts-person', currentRoute.person ?? null);
   const shell = s.shell;
   updateShell(app, shell);
 
-  const view = VIEWS[currentRoute.name] || renderSummary;
+  const lazyName = LAZY_VIEWS[currentRoute.name] ? currentRoute.name : null;
+  const view = lazyName ? () => renderLazy(lazyName, routeChanged && !lazySettled) : VIEWS[currentRoute.name] || renderSummary;
   const main = shell.main;
   // Cambio de ruta dentro de la misma vista (p. ej. otra pestaña en Objetivos): el foco se
   // queda en el control equivalente en vez de saltar al título.
@@ -392,6 +582,7 @@ function renderMain({ routeChanged }) {
 
   const content = view(app);
   replaceChildren(main, content);
+  renderedDay = todayISO();
 
   for (const [key, value] of drafts) {
     const el = main.querySelector(`[data-persist="${CSS.escape(key)}"]`);
@@ -403,12 +594,15 @@ function renderMain({ routeChanged }) {
 
   if (routeChanged) {
     window.scrollTo(0, 0);
+    const allowFocus = focus ?? !!s.focusOnRoute;
+    // Mientras se carga una sección no hay título: el foco lo recibirá la vista ya cargada.
+    if (content && content.dataset && content.dataset.lazy === 'loading') s.lazyFocus = allowFocus;
     const kept = focusKey ? main.querySelector(`[data-fk="${CSS.escape(focusKey)}"]`) : null;
-    if (kept && s.focusOnRoute) {
+    if (kept && allowFocus) {
       kept.focus({ preventScroll: true });
     } else {
       const heading = main.querySelector('h1');
-      if (heading && s.focusOnRoute) {
+      if (heading && allowFocus) {
         heading.setAttribute('tabindex', '-1');
         heading.focus({ preventScroll: true });
       }
@@ -427,6 +621,62 @@ function renderMain({ routeChanged }) {
     }
   }
 }
+
+// ---------- Cambio de día ----------
+// La app puede quedarse abierta de un día para otro (p. ej. desde la pantalla de inicio del
+// móvil). Lo que depende de la fecha («Hoy», «Mañana», los próximos planes…) se calcula al
+// pintar: al volver a la app, y a medianoche si sigue abierta, se repinta si ha cambiado el día
+// (conservando el foco y el desplazamiento, como con los datos nuevos).
+
+let renderedDay = null; // todayISO() del último repintado de la vista
+let midnightTimer = null;
+
+function scheduleDayCheck() {
+  clearTimeout(midnightTimer);
+  const now = new Date();
+  const next = new Date(now.getFullYear(), now.getMonth(), now.getDate() + 1, 0, 0, 5);
+  midnightTimer = setTimeout(checkDayChange, Math.max(1000, next.getTime() - now.getTime()));
+}
+
+function checkDayChange() {
+  scheduleDayCheck();
+  if (renderedDay !== null && todayISO() !== renderedDay) renderMain({ routeChanged: false });
+}
+
+// ---------- Imprimir sin el enlace privado ----------
+// Los navegadores ponen la dirección de la página en la cabecera o el pie de lo que se imprime
+// (y de los PDF). Mientras se imprime —con el botón de la app o con el menú del navegador
+// (Ctrl/Cmd+P)—, la dirección pierde el fragmento (#<enlace>/…) y después se restaura.
+// replaceState no lanza hashchange, así que el router no se entera.
+
+let hiddenHash = null; // fragmento retirado mientras se imprime
+const PRINT_FALLBACK_EVENTS = ['pointerdown', 'keydown'];
+
+function hideSecretForPrint() {
+  if (hiddenHash !== null || !location.hash || location.hash === '#') return;
+  hiddenHash = location.hash;
+  history.replaceState(history.state, '', location.pathname + location.search);
+  // Por si el navegador no avisa al terminar (afterprint): se restaura al volver a usar la página.
+  for (const type of PRINT_FALLBACK_EVENTS) window.addEventListener(type, restoreSecretAfterPrint, true);
+}
+
+function restoreSecretAfterPrint() {
+  for (const type of PRINT_FALLBACK_EVENTS) window.removeEventListener(type, restoreSecretAfterPrint, true);
+  if (hiddenHash === null) return;
+  const hash = hiddenHash;
+  hiddenHash = null;
+  // Si entretanto se ha ido a otra dirección, no se pisa.
+  if (!location.hash) history.replaceState(history.state, '', location.pathname + location.search + hash);
+}
+
+/** app.print(): quita el enlace de la dirección también donde no hay beforeprint. */
+function printPage() {
+  hideSecretForPrint();
+  window.print();
+}
+
+window.addEventListener('beforeprint', hideSecretForPrint);
+window.addEventListener('afterprint', restoreSecretAfterPrint);
 
 // ---------- Ruteo ----------
 
@@ -511,6 +761,11 @@ async function boot() {
     return;
   }
   window.addEventListener('hashchange', onHashChange);
+  document.addEventListener('visibilitychange', () => {
+    if (document.visibilityState === 'visible') checkDayChange();
+  });
+  window.addEventListener('pageshow', (e) => { if (e.persisted) checkDayChange(); });
+  scheduleDayCheck();
   onHashChange();
 }
 
