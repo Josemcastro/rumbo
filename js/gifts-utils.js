@@ -271,6 +271,15 @@ export function normalizeGiftUrl(input) {
   if (!HAS_SCHEME_RE.test(v)) {
     v = `https://${v.replace(/^\/+/, '')}`;
     fixed = fixed || 'scheme';
+    // Con «https://» delante se lee como se leerá al volver a editarlo (el enlace termina en la
+    // primera comilla tipográfica, «, », < o >): así, normalizarlo dos veces da lo mismo y un
+    // enlace guardado no cambia al guardar otro campo del regalo.
+    const again = v.match(URL_TOKEN_RE);
+    const reread = again ? trimUrlTail(again[2]) : v;
+    if (reread !== v) {
+      v = reread;
+      fixed = 'extracted';
+    }
   }
   if (v.length > GIFT_LIMITS.url) return { value: v, error: URL_TOO_LONG, fixed };
   if (!isValidGiftUrl(v)) return { value: v, error: URL_ERROR, fixed };
