@@ -1,6 +1,7 @@
 // Estructura fija de la aplicación: franjas (demo / pruebas locales), barra superior mínima
-// (logo e indicador de sincronización), zona principal y barra de navegación inferior
-// flotante con los cuatro destinos: Resumen, Objetivos, Ahorros y Ajustes.
+// (logo, indicador de sincronización y el engranaje de Ajustes), zona principal y barra de
+// navegación inferior flotante con los seis destinos: Resumen, Objetivos, Ahorros, Planes,
+// Regalos y Contrato.
 
 import { h, icon, appLogo, prefersReducedMotion } from '../ui.js';
 import { flag } from '../labels.js';
@@ -13,26 +14,52 @@ const SYNC_TEXT = {
 
 let lastSyncStatus = 'reconnecting';
 
-/** Destinos de la barra inferior (siempre estos cuatro, del mismo ancho). */
+/** Destinos de la barra inferior (siempre estos seis, del mismo ancho). La clave es el nombre de la ruta. */
 const NAV_ITEMS = [
   { key: 'summary', label: 'Resumen', iconName: 'home' },
   { key: 'goals', label: 'Objetivos', iconName: 'target' },
   { key: 'savings', label: 'Ahorros', iconName: 'piggy' },
-  { key: 'settings', label: 'Ajustes', iconName: 'gear' },
+  { key: 'planner', label: 'Planes', iconName: 'calendar' },
+  { key: 'gifts', label: 'Regalos', iconName: 'gift' },
+  { key: 'contracts', label: 'Contrato', iconName: 'contract' },
 ];
 
-/** Destino de la barra al que pertenece una ruta (el detalle de un objetivo, a Objetivos). */
+/** Páginas que dependen de un destino (se marcan con aria-current="true" en vez de "page"). */
+const DETAIL_OF = { goal: 'goals', contract: 'contracts' };
+
+/** Destino de la barra al que pertenece una ruta (Ajustes no está en la barra: es el engranaje). */
 function navSection(route) {
-  return route && route.name === 'goal' ? 'goals' : route && route.name;
+  const name = route && route.name;
+  return DETAIL_OF[name] || name;
 }
 
-/** Ruta de cada destino. «Objetivos» vuelve a la última pestaña elegida, si sigue existiendo. */
+/**
+ * Ruta de cada destino. «Objetivos» vuelve a la última pestaña elegida (si sigue existiendo),
+ * «Planes» al último mes visto y «Regalos» a la última lista abierta.
+ */
 function navRoute(app, key) {
   if (key === 'goals') {
     const tabId = app.memory.get('goals-tab');
     return tabId != null && app.tab(tabId) ? { name: 'goals', id: tabId } : { name: 'goals' };
   }
+  if (key === 'planner') {
+    const month = app.memory.get('planner-month');
+    return month ? { name: 'planner', month } : { name: 'planner' };
+  }
+  if (key === 'gifts') {
+    const person = app.memory.get('gifts-person');
+    return person ? { name: 'gifts', person } : { name: 'gifts' };
+  }
   return { name: key };
+}
+
+/** Pulsar el destino en el que ya estáis sube al principio de la página. */
+function scrollTopIfCurrent(link) {
+  link.addEventListener('click', (e) => {
+    if (link.getAttribute('href') !== location.hash) return;
+    e.preventDefault();
+    window.scrollTo({ top: 0, behavior: prefersReducedMotion() ? 'auto' : 'smooth' });
+  });
 }
 
 export function renderShell(app) {
@@ -47,8 +74,12 @@ export function renderShell(app) {
   const syncDot = h('span', { class: 'sync-dot', 'aria-hidden': 'true' });
   const syncText = h('span', { class: 'sync-text' }, SYNC_TEXT[lastSyncStatus]);
   const sync = h('span', { class: ['sync', `is-${lastSyncStatus}`], role: 'status', 'aria-live': 'polite' }, syncDot, syncText);
+  // Ajustes: engranaje al final de la barra superior (44 × 44 px de zona táctil).
+  const gear = h('a', { class: 'topbar-gear', href: '#', 'aria-label': 'Ajustes', title: 'Ajustes' }, icon('gear'));
+  scrollTopIfCurrent(gear);
 
-  const header = h('header', { class: 'topbar' }, h('div', { class: 'topbar-inner' }, brand, sync));
+  const header = h('header', { class: 'topbar' },
+    h('div', { class: 'topbar-inner' }, brand, h('div', { class: 'topbar-end' }, sync, gear)));
 
   // Va antes de <main> en el orden del documento (el enlace «Saltar al contenido» la salta),
   // aunque se vea flotando abajo.
@@ -56,18 +87,13 @@ export function renderShell(app) {
   const nav = h('nav', { class: 'bottom-nav', 'aria-label': 'Navegación principal' },
     h('ul', { class: 'bottom-nav-list' }, NAV_ITEMS.map((item) => {
       const link = h('a', { class: 'bottom-nav-link', href: '#' }, icon(item.iconName), h('span', { class: 'bottom-nav-label' }, item.label));
-      // Pulsar el destino en el que ya estáis sube al principio de la página.
-      link.addEventListener('click', (e) => {
-        if (link.getAttribute('href') !== location.hash) return;
-        e.preventDefault();
-        window.scrollTo({ top: 0, behavior: prefersReducedMotion() ? 'auto' : 'smooth' });
-      });
+      scrollTopIfCurrent(link);
       navLinks.set(item.key, link);
       return h('li', null, link);
     })));
 
   const rootEl = h('div', { class: 'app-shell' }, skip, demoBanner, header, nav, main);
-  return { root: rootEl, main, demoBanner, brand, nav, navLinks, sync, syncText };
+  return { root: rootEl, main, demoBanner, brand, gear, nav, navLinks, sync, syncText };
 }
 
 export function setSyncStatus(shell, status) {
@@ -84,14 +110,20 @@ export function updateShell(app, shell) {
   shell.brand.href = app.href({ name: 'summary' });
 
   // Se actualizan los enlaces existentes (no se recrean) para no perder el foco.
+  // «page» en la propia página; «true» en una página que depende de ella (detalle, subajustes).
   const current = navSection(route);
   for (const item of NAV_ITEMS) {
     const link = shell.navLinks.get(item.key);
     link.href = app.href(navRoute(app, item.key));
     const on = item.key === current;
     link.classList.toggle('is-current', on);
-    // «page» en la propia página; «true» en una página que depende de ella (detalle, subajustes).
-    if (on) link.setAttribute('aria-current', route.name === 'goal' || route.section ? 'true' : 'page');
+    if (on) link.setAttribute('aria-current', DETAIL_OF[route.name] ? 'true' : 'page');
     else link.removeAttribute('aria-current');
   }
+
+  const inSettings = route.name === 'settings';
+  shell.gear.href = app.href({ name: 'settings' });
+  shell.gear.classList.toggle('is-current', inSettings);
+  if (inSettings) shell.gear.setAttribute('aria-current', route.section ? 'true' : 'page');
+  else shell.gear.removeAttribute('aria-current');
 }

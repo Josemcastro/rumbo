@@ -1,6 +1,7 @@
 // Vista «Ajustes»: lista agrupada (como los Ajustes del iPhone) que lleva a cada página:
 // Vosotros, Pestañas de objetivos, Enlace del espacio, Apariencia, Este dispositivo y
-// Sobre Rumbo. Cada página tiene su cabecera «‹ Ajustes».
+// Sobre Rumbo. Cada página tiene su cabecera «‹ Ajustes». Se abre con el engranaje de la
+// barra superior.
 
 import { h, icon, button, linkBox, notice, appLogo, nextId } from '../ui.js';
 import { formatDateTime } from '../format.js';
@@ -9,6 +10,7 @@ import { spaceLink } from '../router.js';
 import { openNamesForm, openRegenerate } from '../forms/settings.js';
 import { tabManager } from '../forms/tabs.js';
 import { THEMES, THEME_LABELS, getThemePref, setThemePref } from '../theme.js';
+import { getMe, whoAmIPicker } from '../me.js';
 
 const PAGES = {
   vosotros: { title: 'Vosotros', iconName: 'users', render: renderNames },
@@ -42,6 +44,7 @@ function renderRoot(app) {
   const names = app.names();
   const unnamed = !(space.name_a || space.name_b);
   const tabCount = app.state.tabs.length;
+  const me = getMe();
 
   return h('div', { class: 'view view-narrow' },
     h('header', { class: 'view-head view-head-center' }, h('h1', { class: 'view-title' }, 'Ajustes')),
@@ -52,8 +55,8 @@ function renderRoot(app) {
     ]),
     group(app, 'Preferencias', [
       { section: 'apariencia', value: THEME_LABELS[getThemePref()] },
-      // Las demostraciones no se recuerdan en el dispositivo.
-      isDemo ? null : { section: 'dispositivo', value: app.remembersSpace ? 'Lo recuerda' : 'No lo recuerda' },
+      // Quién usa este dispositivo (también en las demostraciones).
+      { section: 'dispositivo', value: me ? names[me] : 'Sin indicar' },
     ]),
     group(app, null, [{ section: 'sobre', value: isDemo ? 'Demostración' : null }]));
 }
@@ -167,11 +170,26 @@ function renderAppearance(app) {
 
 function renderDevice(app) {
   const space = app.state.space || {};
+  const who = h('div', { class: 'settings-group' },
+    // Al elegir se repinta la página (y el valor de «Este dispositivo» en la lista de Ajustes).
+    whoAmIPicker(app, { onChange: () => app.render() }),
+    note('Sirve para firmar como tú, reservar regalos para la otra persona y no ver las sorpresas que te preparan. Se guarda solo en este dispositivo y no cambia lo que ve la otra persona.'));
   if (flag(space.is_demo)) {
     return h('div', { class: 'settings-body' },
-      note('Las demostraciones no se recuerdan en ningún dispositivo: solo se abren con su enlace.'));
+      who,
+      note('En una demostración, lo que elijas aquí solo dura mientras la tengas abierta y no cambia quién eres en vuestro espacio. Las demostraciones no se recuerdan en ningún dispositivo: solo se abren con su enlace.'));
   }
   const on = app.remembersSpace;
+  const rememberId = nextId('remember');
+  return h('div', { class: 'settings-body' },
+    who,
+    h('section', { class: 'settings-group', 'aria-labelledby': rememberId },
+      h('h2', { class: 'settings-group-title', id: rememberId }, 'Abrir vuestro espacio'),
+      deviceMemory(app, on)));
+}
+
+/** Recordar u olvidar el espacio en este dispositivo (no se usa en las demostraciones). */
+function deviceMemory(app, on) {
   return h('div', { class: 'settings-body' },
     h('div', { class: ['card', 'card-pad', 'settings-status', on && 'is-on'] },
       icon(on ? 'checkCircle' : 'circle'),
@@ -201,7 +219,7 @@ function renderAbout(app) {
     h('div', { class: 'about-head' },
       appLogo(72, 'about-logo'),
       h('p', { class: 'about-name' }, 'Rumbo'),
-      h('p', { class: 'about-text' }, 'Ahorros, objetivos y tareas en común para dos personas.')),
+      h('p', { class: 'about-text' }, 'Ahorros, objetivos, planes, regalos y acuerdos en común para dos personas.')),
     isDemo ? notice('info',
       h('p', null, h('strong', null, 'Espacio de demostración. '), 'Todos los datos son ficticios y el espacio se borra automáticamente pasadas 24 horas. Podéis probar lo que queráis.'),
       button('Crear vuestro espacio real', () => app.goHome(), { variant: 'primary', small: true, dataset: { fk: 'create-real' } })) : null,
